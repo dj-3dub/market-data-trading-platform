@@ -549,7 +549,7 @@ def main():
     )
     parser.add_argument(
         "--topic",
-        default="ticks-v1",
+        default="ticks-v2",
     )
     parser.add_argument(
         "--output-dir",

@@ -83,7 +83,7 @@ def snapshot(base):
 
     lag = scalar(
         base,
-        'sum(kafka_consumergroup_lag{topic="ticks-v1"})',
+        'sum(kafka_consumergroup_lag{topic="ticks-v2"})',
     )
 
     return {

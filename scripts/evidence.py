@@ -86,7 +86,7 @@ def compose_workload(root):
         return {
             "status": "resolved",
             "tick_interval_seconds": float(market_env.get("TICK_INTERVAL_SECONDS", "1")),
-            "topic": market_env.get("KAFKA_TICKS_TOPIC", "ticks-v1"),
+            "topic": market_env.get("KAFKA_TICKS_TOPIC", "ticks-v2"),
             "symbols": market_env.get("MARKET_SYMBOLS", "FAKE,FAKE2,FAKE3").split(","),
             "services": {name: {"image": service.get("image"),
                                 "restart": service.get("restart"),
