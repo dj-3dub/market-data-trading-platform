@@ -1,0 +1,354 @@
+{
+  "schema_version": 3,
+  "measurement": {
+    "started_at_utc": "2026-11-29T20:55:24.922271+00:00",
+    "finished_at_utc": "2026-11-29T21:00:24.922431+00:00",
+    "requested_duration_seconds": 300,
+    "query_step_seconds": 5,
+    "timestamp_source": "prometheus_scrape",
+    "method": "observed_counter_deltas"
+  },
+  "git": {
+    "commit": "dcbd0ed3476f359261917eb02b56f760a91eb1fe",
+    "branch": "feature/kafka-broker-crash-drill",
+    "dirty": true
+  },
+  "host": {
+    "hostname": "debian",
+    "kernel": "6.12.118+deb13-amd64",
+    "cpu_count": 8
+  },
+  "workload": {
+    "container": "mdp-market-data",
+    "image": "market-data-trading-platform-github-market-data",
+    "container_id": "f73c4abd0ba6",
+    "started_at": "2026-11-29T20:27:46.586347017Z",
+    "restart_count": 0,
+    "environment": {
+      "KAFKA_TICKS_TOPIC": "ticks-v2",
+      "MARKET_SYMBOLS": "FAKE,FAKE2,FAKE3",
+      "TICK_INTERVAL_SECONDS": "1"
+    },
+    "resource_limits": {
+      "memory_bytes": 0,
+      "nano_cpus": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    }
+  },
+  "throughput": {
+    "producer_messages_per_second": 0.9932203389830508,
+    "consumer_ticks_per_second": 0.9932203389830508
+  },
+  "counters": {
+    "producer_messages": {
+      "delta": 293.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.9932203389830508,
+      "sample_count": 60,
+      "first_sample_utc": "2026-11-29T20:55:28.631000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:23.631000+00:00"
+    },
+    "consumer_ticks": {
+      "delta": 293.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.9932203389830508,
+      "sample_count": 60,
+      "first_sample_utc": "2026-11-29T20:55:29.721000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:24.721000+00:00"
+    },
+    "strategy_errors": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-11-29T20:55:29.721000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:24.721000+00:00"
+    },
+    "producer_errors": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-11-29T20:55:28.631000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:23.631000+00:00"
+    },
+    "strategy_stale": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-11-29T20:55:29.721000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:24.721000+00:00"
+    },
+    "strategy_duplicates": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-11-29T20:55:29.721000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:24.721000+00:00"
+    },
+    "strategy_gaps": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-11-29T20:55:29.721000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:24.721000+00:00"
+    }
+  },
+  "latency": {
+    "producer_latency": {
+      "observations": 293.0,
+      "p50_ms": 7.534843205574913,
+      "p95_ms": 9.831881533101045,
+      "p99_ms": 16.209999999999983,
+      "first_sample_utc": "2026-11-29T20:55:28.631000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:23.631000+00:00",
+      "bucket_deltas": {
+        "+Inf": 293.0,
+        "0.005": 1.0,
+        "0.01": 288.0,
+        "0.025": 293.0,
+        "0.05": 293.0,
+        "0.075": 293.0,
+        "0.1": 293.0,
+        "0.25": 293.0,
+        "0.5": 293.0,
+        "0.75": 293.0,
+        "1.0": 293.0,
+        "10.0": 293.0,
+        "2.5": 293.0,
+        "5.0": 293.0,
+        "7.5": 293.0
+      }
+    },
+    "end_to_end_latency": {
+      "observations": 293.0,
+      "p50_ms": 7.634892086330936,
+      "p95_ms": 10.374999999999964,
+      "p99_ms": 22.932142857142853,
+      "first_sample_utc": "2026-11-29T20:55:29.721000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:24.721000+00:00",
+      "bucket_deltas": {
+        "+Inf": 293.0,
+        "0.005": 0.0,
+        "0.01": 278.0,
+        "0.025": 292.0,
+        "0.05": 293.0,
+        "0.075": 293.0,
+        "0.1": 293.0,
+        "0.25": 293.0,
+        "0.5": 293.0,
+        "0.75": 293.0,
+        "1.0": 293.0,
+        "10.0": 293.0,
+        "2.5": 293.0,
+        "5.0": 293.0,
+        "7.5": 293.0
+      }
+    },
+    "processing_latency": {
+      "observations": 293.0,
+      "p50_ms": 2.5522648083623696,
+      "p95_ms": 4.849303135888501,
+      "p99_ms": 8.069999999999993,
+      "first_sample_utc": "2026-11-29T20:55:29.721000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:24.721000+00:00",
+      "bucket_deltas": {
+        "+Inf": 293.0,
+        "0.005": 287.0,
+        "0.01": 292.0,
+        "0.025": 292.0,
+        "0.05": 293.0,
+        "0.075": 293.0,
+        "0.1": 293.0,
+        "0.25": 293.0,
+        "0.5": 293.0,
+        "0.75": 293.0,
+        "1.0": 293.0,
+        "10.0": 293.0,
+        "2.5": 293.0,
+        "5.0": 293.0,
+        "7.5": 293.0
+      }
+    },
+    "producer_journal_prepare": {
+      "observations": 293.0,
+      "p50_ms": 0.7806513409961686,
+      "p95_ms": 1.8674999999999984,
+      "p99_ms": 2.4535,
+      "first_sample_utc": "2026-11-29T20:55:28.631000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:23.631000+00:00",
+      "bucket_deltas": {
+        "+Inf": 293.0,
+        "0.0005": 0.0,
+        "0.001": 261.0,
+        "0.0025": 291.0,
+        "0.005": 293.0,
+        "0.0075": 293.0,
+        "0.01": 293.0,
+        "0.015": 293.0,
+        "0.025": 293.0,
+        "0.05": 293.0,
+        "0.1": 293.0,
+        "0.25": 293.0,
+        "0.5": 293.0,
+        "1.0": 293.0,
+        "5.0": 293.0
+      }
+    },
+    "producer_kafka_publish": {
+      "observations": 293.0,
+      "p50_ms": 4.058510638297872,
+      "p95_ms": 7.167499999999999,
+      "p99_ms": 9.084374999999998,
+      "first_sample_utc": "2026-11-29T20:55:28.631000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:23.631000+00:00",
+      "bucket_deltas": {
+        "+Inf": 293.0,
+        "0.0005": 0.0,
+        "0.001": 0.0,
+        "0.0025": 0.0,
+        "0.005": 235.0,
+        "0.0075": 285.0,
+        "0.01": 293.0,
+        "0.015": 293.0,
+        "0.025": 293.0,
+        "0.05": 293.0,
+        "0.1": 293.0,
+        "0.25": 293.0,
+        "0.5": 293.0,
+        "1.0": 293.0,
+        "5.0": 293.0
+      }
+    },
+    "producer_journal_ack": {
+      "observations": 293.0,
+      "p50_ms": 0.8344748858447488,
+      "p95_ms": 2.219520547945205,
+      "p99_ms": 2.4603424657534245,
+      "first_sample_utc": "2026-11-29T20:55:28.631000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:23.631000+00:00",
+      "bucket_deltas": {
+        "+Inf": 293.0,
+        "0.0005": 0.0,
+        "0.001": 219.0,
+        "0.0025": 292.0,
+        "0.005": 293.0,
+        "0.0075": 293.0,
+        "0.01": 293.0,
+        "0.015": 293.0,
+        "0.025": 293.0,
+        "0.05": 293.0,
+        "0.1": 293.0,
+        "0.25": 293.0,
+        "0.5": 293.0,
+        "1.0": 293.0,
+        "5.0": 293.0
+      }
+    },
+    "producer_cycle": {
+      "observations": 293.0,
+      "p50_ms": 6.388358778625954,
+      "p95_ms": 9.034999999999997,
+      "p99_ms": 12.069999999999993,
+      "first_sample_utc": "2026-11-29T20:55:28.631000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:23.631000+00:00",
+      "bucket_deltas": {
+        "+Inf": 293.0,
+        "0.0005": 0.0,
+        "0.001": 0.0,
+        "0.0025": 0.0,
+        "0.005": 1.0,
+        "0.0075": 263.0,
+        "0.01": 288.0,
+        "0.015": 293.0,
+        "0.025": 293.0,
+        "0.05": 293.0,
+        "0.1": 293.0,
+        "0.25": 293.0,
+        "0.5": 293.0,
+        "1.0": 293.0,
+        "5.0": 293.0
+      }
+    },
+    "producer_wait": {
+      "observations": 293.0,
+      "p50_ms": 1000.2597517730496,
+      "p95_ms": 1000.4935283687944,
+      "p99_ms": 1002.3256249999998,
+      "first_sample_utc": "2026-11-29T20:55:28.631000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:23.631000+00:00",
+      "bucket_deltas": {
+        "+Inf": 293.0,
+        "0.5": 0.0,
+        "0.9": 0.0,
+        "0.99": 0.0,
+        "1.0": 0.0,
+        "1.0005": 282.0,
+        "1.001": 283.0,
+        "1.0025": 291.0,
+        "1.005": 292.0,
+        "1.0075": 293.0,
+        "1.01": 293.0,
+        "1.015": 293.0,
+        "1.025": 293.0,
+        "1.05": 293.0,
+        "1.1": 293.0,
+        "1.25": 293.0,
+        "1.5": 293.0,
+        "2.0": 293.0,
+        "6.0": 293.0
+      }
+    },
+    "producer_wait_overshoot": {
+      "observations": 293.0,
+      "p50_ms": 0.25975177304964536,
+      "p95_ms": 0.49352836879432616,
+      "p99_ms": 2.3256249999999987,
+      "first_sample_utc": "2026-11-29T20:55:28.631000+00:00",
+      "last_sample_utc": "2026-11-29T21:00:23.631000+00:00",
+      "bucket_deltas": {
+        "+Inf": 293.0,
+        "0.0005": 282.0,
+        "0.001": 283.0,
+        "0.0025": 291.0,
+        "0.005": 292.0,
+        "0.0075": 293.0,
+        "0.01": 293.0,
+        "0.015": 293.0,
+        "0.025": 293.0,
+        "0.05": 293.0,
+        "0.1": 293.0,
+        "0.25": 293.0,
+        "0.5": 293.0,
+        "1.0": 293.0,
+        "5.0": 293.0
+      }
+    }
+  },
+  "kafka_lag": {
+    "initial": 0.0,
+    "final": 0.0,
+    "maximum": 0.0,
+    "mean": 0.0,
+    "sample_count": 60,
+    "series_count": 1
+  },
+  "unavailable_optional_metrics": {},
+  "validation": {
+    "required_metrics_present": true,
+    "observed_counter_resets": false,
+    "histogram_consistency": "passed",
+    "producer_container_unchanged": true,
+    "status": "passed_with_limitations",
+    "limitations": [
+      "Counter resets between observed scrapes may be undetectable.",
+      "Different metric families have independently scheduled scrape boundaries.",
+      "Histogram quantiles are bucket-interpolated estimates.",
+      "Counter values may include durable state restored before this run."
+    ]
+  }
+}

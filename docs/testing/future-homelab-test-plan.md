@@ -1,23 +1,15 @@
-# Future Homelab Test Plan
+# Homelab Test Plan (completed)
 
-When homelab access is available again, this project will be extended with live validation and failure simulation.
+This plan was written before homelab access was available. The project now
+runs on a live lab host, and the planned work has been carried out:
 
-## Planned Hands-On Work
-- Capture command output for troubleshooting guide
-- Record Grafana screenshots
-- Measure endpoint latency under load
-- Test Kafka outage and recovery
-- Validate consumer lag scenarios
-- Add packet capture examples where appropriate
+| Planned | Where it lives now |
+|---------|--------------------|
+| Kafka outage and recovery | [Kafka dependency drill](../reliability/kafka-dependency-drill.md), `make test-failures` |
+| Consumer lag scenarios | `make incident`, [incident validation](../reliability/incident-validation.md) |
+| Endpoint and pipeline latency | [Performance baseline](../performance/baseline.md), `make baseline` |
+| Command output, timelines, recovery notes | JSON evidence under `artifacts/`, [Priority 2 validation](priority-2-validation.md) |
+| Grafana dashboards | Provisioned from `monitoring/grafana/dashboards/` |
 
-## Evidence to Collect
-- `docker ps`
-- `docker logs`
-- `ss -tulpn`
-- `curl` timing output
-- dashboard screenshots
-- incident timelines
-- recovery notes
-
-## Goal
-Convert this project from a design-and-documentation portfolio piece into a fully demonstrated reliability engineering lab.
+Packet capture examples remain open; see the
+[multicast feed lab](../../labs/market-data-network/) for the network-level work.
