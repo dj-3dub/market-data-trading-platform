@@ -75,7 +75,7 @@ def publish_loop():
                     )
                 publish_tick_with_trace(
                     producer,
-                    os.getenv("KAFKA_TICKS_TOPIC", "ticks-v1"),
+                    os.getenv("KAFKA_TICKS_TOPIC", "ticks-v2"),
                     tick,
                 )
             except Exception:

@@ -32,8 +32,9 @@ requirements and .NET 10; Docker acceptance does not require a host .NET SDK.
 
 `contracts/tick-v1.schema.json` defines versioned ticks. Default symbols are FAKE,
 FAKE2 and FAKE3. Each tick has a durable producer stream ID, per-symbol sequence,
-matching event ID, timestamp, price, and symbol Kafka key. The new `ticks-v1`
-topic and `strategy-engine-v1` group separate this contract from Priority 1.
+matching event ID, timestamp, price, and symbol Kafka key. The `ticks-v2`
+topic and `strategy-engine-v2` group carry this contract (v2 replaced v1 state after
+the Priority 2 work; the v1 topic and volumes are no longer used).
 
 The producer saves an event in a SQLite outbox before publishing. A retry after
 failure or restart uses the same event identity and payload. Kafka acknowledgement
@@ -49,8 +50,8 @@ two processes sharing this state from running concurrently.
 
 Missing Kafka history fails closed. Never recreate a topic under the same name
 while retaining its old checkpoint. Backup and restore Kafka history and local
-state consistently. The local Compose volumes are `producer-state` and
-`strategy-state`; stop their writers before copying SQLite files, including WAL
+state consistently. The local Compose volumes are `producer-state-v2` and
+`strategy-state-v2`; stop their writers before copying SQLite files, including WAL
 and shared-memory files. AWS Fargate deployment currently lacks these durable
 application mounts, so these recovery guarantees are limited to local Compose.
 

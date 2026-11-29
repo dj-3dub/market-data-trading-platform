@@ -26,7 +26,7 @@ services:
     environment:
       - SERVICE_NAME=market-data
       - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
-      - KAFKA_TICKS_TOPIC=ticks-v1
+      - KAFKA_TICKS_TOPIC=ticks-v2
       - TICK_INTERVAL_SECONDS=${TICK_INTERVAL_SECONDS:-1}
       - MARKET_SYMBOLS=FAKE,FAKE2,FAKE3
       - PRODUCER_STATE_DIR=/data
@@ -34,7 +34,7 @@ services:
       - OTEL_SERVICE_NAME=market-data
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://alloy:4318/v1/traces
     volumes:
-      - producer-state:/data
+      - producer-state-v2:/data
     networks:
       - trading-net
 
@@ -54,11 +54,11 @@ services:
       - MARKET_DATA_URL=http://market-data:7001
       - MARKET_SYMBOLS=FAKE,FAKE2,FAKE3
       - STRATEGY_STATE_DIR=/data
-      - KAFKA_CONSUMER_GROUP=strategy-engine-v1
+      - KAFKA_CONSUMER_GROUP=strategy-engine-v2
       - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
-      - KAFKA_TICKS_TOPIC=ticks-v1
+      - KAFKA_TICKS_TOPIC=ticks-v2
     volumes:
-      - strategy-state:/data
+      - strategy-state-v2:/data
     networks:
       - trading-net
 
@@ -249,8 +249,8 @@ networks:
     driver: bridge
 
 volumes:
-  producer-state:
-  strategy-state:
+  producer-state-v2:
+  strategy-state-v2:
   kafka-data:
   zookeeper-data:
   zookeeper-log:
