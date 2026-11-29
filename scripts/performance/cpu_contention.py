@@ -14,10 +14,10 @@ Two modes:
   each 100 ms period, the classic container CPU-limit latency problem.
 
 For each phase it reads, from Prometheus, the producer's timer overshoot and
-cycle latency, end-to-end tick latency, and Wacker-Watch's short off-CPU
-intervals (<= 50 ms) for the producer thread (comm "md-producer"). Sleep
-intervals between ticks land in +Inf, so short intervals mean the thread was
-taken off the CPU mid-work: the kernel view of the same contention.
+cycle latency, end-to-end tick latency, and Wacker-Watch's off-CPU intervals
+of 1-10 ms for the producer threads (comm "md-producer"). Run-queue waits
+land in that band, while brief I/O blocks fall below 1 ms and the sleeps
+between ticks above 10 ms, as long as TICK_INTERVAL_SECONDS exceeds 10 ms.
 
 The producer's CPU affinity and limit are always restored, even on failure.
 The container's cgroup throttling counters are recorded for every phase.
@@ -38,7 +38,9 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCER_COMM = "md-producer"
-SHORT_OFF_CPU_LE = "5e+07"  # 50 ms, the largest finite Wacker-Watch bucket
+# Wacker-Watch bucket bounds (ns) for the run-queue wait band.
+WAIT_BAND_LOW_LE = "1e+06"   # 1 ms
+WAIT_BAND_HIGH_LE = "1e+07"  # 10 ms
 SCRAPE_SETTLE_SECONDS = 12  # two 5 s scrapes plus margin
 # A p99 needs enough samples to mean anything: 1000 per phase puts ten
 # observations above it. At 1 tick/s a 180 s phase has only ~180.
@@ -57,7 +59,9 @@ def quantile(metric, q, window, selector=""):
 def phase_queries(window):
     w = window
     md = f'{{process_name="{PRODUCER_COMM}"}}'
-    short = f'{{process_name="{PRODUCER_COMM}",le="{SHORT_OFF_CPU_LE}"}}'
+    def bucket(le):
+        return (f'sum(rate(wacker_watch_off_cpu_duration_ns_bucket'
+                f'{{process_name="{PRODUCER_COMM}",le="{le}"}}[{w}s]))')
     return {
         "overshoot_p50_ms": quantile("market_data_producer_wait_overshoot_seconds", 0.5, w),
         "overshoot_p99_ms": quantile("market_data_producer_wait_overshoot_seconds", 0.99, w),
@@ -66,8 +70,9 @@ def phase_queries(window):
         "ticks_per_second": f"sum(rate(market_data_messages_published_total[{w}s]))",
         "overshoot_samples":
             f"sum(increase(market_data_producer_wait_overshoot_seconds_count[{w}s]))",
-        "producer_short_off_cpu_per_second":
-            f"sum(rate(wacker_watch_off_cpu_duration_ns_bucket{short}[{w}s]))",
+        "producer_wait_band_per_second":
+            f"{bucket(WAIT_BAND_HIGH_LE)} - {bucket(WAIT_BAND_LOW_LE)}",
+        "producer_sub_ms_off_cpu_per_second": bucket(WAIT_BAND_LOW_LE),
         "producer_off_cpu_events_per_second":
             f"sum(rate(wacker_watch_off_cpu_duration_ns_count{md}[{w}s]))",
         "agent_events_per_second":
@@ -273,7 +278,7 @@ def main():
 
     base, load, rec = (phases[p]["metrics"] for p in ("baseline", "contention", "recovery"))
     keys = ("overshoot_p99_ms", "producer_cycle_p99_ms", "end_to_end_p99_ms",
-            "producer_short_off_cpu_per_second")
+            "producer_wait_band_per_second")
     comparison = {
         key: {
             "contention_vs_baseline": ratio(load[key], base[key]),
@@ -294,7 +299,7 @@ def main():
             "cpu_limit": args.cpus if args.mode == "quota" else None,
             "phase_seconds": args.phase,
             "producer_comm": PRODUCER_COMM,
-            "short_off_cpu_threshold_ns": float(SHORT_OFF_CPU_LE),
+            "off_cpu_wait_band_ns": [float(WAIT_BAND_LOW_LE), float(WAIT_BAND_HIGH_LE)],
         },
         "git_commit": git_commit(),
         "host": {"hostname": platform.node(), "kernel": platform.release(), "cpu_count": os.cpu_count()},
@@ -306,12 +311,13 @@ def main():
                      f"{RECOVERED_FACTOR}x baseline"),
             "application_signal": signal_observation(comparison, "overshoot_p99_ms", samples),
             "kernel_signal": signal_observation(
-                comparison, "producer_short_off_cpu_per_second", samples),
+                comparison, "producer_wait_band_per_second", samples),
         },
         "limitations": [
             "One host and one run; ratios are not a benchmark.",
             "Histogram quantiles are bucket-interpolated estimates.",
-            "Short off-CPU intervals include brief blocking I/O as well as preemption.",
+            "The 1-10 ms band can include slow blocking I/O as well as run-queue waits.",
+            "md-producer covers the producer thread and the Kafka sender thread it creates.",
             "Contention mode pins the producer to one CPU, itself a change from the default deployment.",
             "docker update leaves an explicit cpuset or CPU limit; recreate the container to clear it.",
         ],

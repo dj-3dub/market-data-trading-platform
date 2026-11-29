@@ -10,10 +10,12 @@ spec.loader.exec_module(experiment)
 
 class QueryTests(unittest.TestCase):
 
-    def test_short_off_cpu_uses_largest_finite_bucket_for_producer(self):
-        expr = experiment.phase_queries(180)["producer_short_off_cpu_per_second"]
+    def test_wait_band_is_1_to_10_ms_for_producer(self):
+        expr = experiment.phase_queries(180)["producer_wait_band_per_second"]
         self.assertIn('process_name="md-producer"', expr)
-        self.assertIn('le="5e+07"', expr)
+        high, low = expr.split(" - ")
+        self.assertIn('le="1e+07"', high)
+        self.assertIn('le="1e+06"', low)
         self.assertIn("[180s]", expr)
 
     def test_latency_quantiles_use_phase_window(self):
