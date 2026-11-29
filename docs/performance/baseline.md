@@ -66,6 +66,7 @@ Throughput was 0.99 and 48.15 ticks/s; consumer lag peaked at 0 and 1 message.
 - **The producer timer is accurate.** Waits overshoot the interval by a
   quarter of a millisecond at the median and stay under 1 ms at p99 under load,
   which makes overshoot a sensitive indicator of scheduling delay.
+  The [CPU pressure experiment](cpu-experiment.md) puts that to the test.
 
 ## Limitations
 

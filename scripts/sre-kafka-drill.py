@@ -72,7 +72,11 @@ def integrity_checks(before, after):
 
     checks = {
         "no_new_gaps": delta["gaps"] == 0,
-        "no_new_out_of_order": delta["outOfOrder"] == 0,
+        # The engine counts any event behind the stream head as out-of-order
+        # before checking for duplicates, so a redelivered old tick increments
+        # both counters. With no gaps and every sequence accepted once, an
+        # event behind the head can only be a redelivery.
+        "out_of_order_only_redeliveries": delta["outOfOrder"] <= delta["duplicates"],
         "no_new_quarantine": delta["quarantined"] == 0,
         "sequences_never_regress": all(after["streams"][k] >= before["streams"][k] for k in continuing),
         # Every sequence between the snapshots accepted exactly once: nothing
@@ -90,6 +94,7 @@ def integrity_checks(before, after):
         "sequence_advance": sequence_advance,
         "new_streams": sorted(new_streams),
         "duplicates_suppressed": delta["duplicates"],
+        "redeliveries_behind_head": delta["outOfOrder"],
     }
 
 

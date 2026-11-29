@@ -7,10 +7,10 @@ from conftest import load
 drill = load("kafka_drill", "scripts/sre-kafka-drill.py")
 
 
-def snapshot(accepted, trades=0, stale=0, duplicates=0, gaps=0, streams=None):
+def snapshot(accepted, trades=0, stale=0, duplicates=0, gaps=0, out_of_order=0, streams=None):
     return {
         "totals": {"accepted": accepted, "trades": trades, "duplicates": duplicates,
-                   "outOfOrder": 0, "gaps": gaps, "quarantined": 0, "stale": stale},
+                   "outOfOrder": out_of_order, "gaps": gaps, "quarantined": 0, "stale": stale},
         "offsets": {},
         "streams": streams if streams is not None else {"s:FAKE": 100, "s:FAKE2": 100},
         "blocked_symbols": [],
@@ -27,6 +27,21 @@ def test_clean_recovery_with_suppressed_redeliveries_passes():
     assert result["passed"], result["checks"]
     assert result["sequence_advance"] == 40
     assert result["duplicates_suppressed"] == 3
+
+
+def test_redelivered_tick_behind_head_counts_as_both_and_passes():
+    # Live broker-crash drill 2026-11-29: one redelivered old tick raised
+    # both duplicates and outOfOrder by one.
+    after = snapshot(270, trades=63, stale=36, duplicates=1, out_of_order=1,
+                     streams={"s:FAKE": 135, "s:FAKE2": 135})
+    result = drill.integrity_checks(BEFORE, after)
+    assert result["passed"], result["checks"]
+    assert result["redeliveries_behind_head"] == 1
+
+
+def test_out_of_order_beyond_duplicates_fails():
+    after = snapshot(240, duplicates=1, out_of_order=2, streams={"s:FAKE": 120, "s:FAKE2": 120})
+    assert not drill.integrity_checks(BEFORE, after)["checks"]["out_of_order_only_redeliveries"]
 
 
 def test_redelivered_event_accepted_twice_fails():

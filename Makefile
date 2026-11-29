@@ -53,7 +53,7 @@ TEMPO_CONFIG := monitoring/tempo/tempo.yaml
 	test-unit test-rules test-failures reliability-check \
 	incident test-persistence acceptance \
 	test-replay test-correctness priority2-acceptance \
-	baseline
+	baseline cpu-experiment
 
 # ==========================================================
 # HELP
@@ -107,6 +107,8 @@ help:
 	@echo "PERFORMANCE"
 	@echo "  make baseline     Collect a read-only latency baseline"
 	@echo "                    (BASELINE_DURATION=300 seconds)"
+	@echo "  make cpu-experiment Producer latency vs off-CPU under CPU pressure"
+	@echo "                    (CPU_MODE=quota|contention, CPU_LIMIT=0.1)"
 	@echo ""
 	@echo "WACKER-WATCH eBPF"
 	@echo "  make agent-deps   Install eBPF dependencies"
@@ -498,3 +500,12 @@ baseline:
 	python3 scripts/performance/baseline_v3.py \
 		--duration $(BASELINE_DURATION) \
 		--output-dir artifacts/performance
+
+# Degrades the producer's CPU for one phase; needs Wacker-Watch (make agent-up).
+CPU_MODE ?= quota
+CPU_LIMIT ?= 0.1
+CPU_PHASE ?= 180
+
+cpu-experiment:
+	python3 scripts/performance/cpu_contention.py \
+		--mode $(CPU_MODE) --cpus $(CPU_LIMIT) --phase $(CPU_PHASE)

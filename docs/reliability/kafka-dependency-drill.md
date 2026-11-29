@@ -56,7 +56,8 @@ Between the two snapshots the drill requires:
 | Check | Meaning |
 |-------|---------|
 | `each_sequence_accepted_once` | Δaccepted equals the summed per-stream sequence advance: every source sequence was accepted, none twice. Redelivered ticks were therefore rejected as duplicates and could not BUY twice |
-| `no_new_gaps`, `no_new_out_of_order`, `no_new_quarantine` | The fault did not break ordering or poison any event |
+| `no_new_gaps`, `no_new_quarantine` | The fault did not break ordering or poison any event |
+| `out_of_order_only_redeliveries` | Δout-of-order ≤ Δduplicates. The engine counts any event behind the stream head as out-of-order before its duplicate check, so a redelivered old tick raises both; with no gaps and each sequence accepted once, nothing else can arrive behind the head |
 | `sequences_never_regress` | No stream moved backwards |
 | `no_buy_on_stale_ticks` | Δtrades ≤ Δaccepted − Δstale; ticks that aged during the outage are accepted with signals suppressed |
 | `no_blocked_symbols` | No symbol needs manual sequence recovery afterwards |
@@ -86,6 +87,36 @@ restore fails it is left armed and its state is recorded as
 paused dependency, recovered fresh data flow, and passed the follow-up
 integrity checks. It does **not** prove zero lost ticks, multi-broker high
 availability, a particular SLO, or automatic infrastructure repair.
+
+## Validated results (2026-11-29)
+
+Two live `make sre-kafka-drill` runs (broker `SIGKILL` and cold start) on the
+lab host, plus a dead-man test:
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Detection (readiness 503 and `StaleStrategyData` firing) | 25.5 s | 23.5 s |
+| Recovery (alert clear, three fresh advancing samples) | 80.1 s | 82.2 s |
+| Sequences accepted / sequence advance | 70 / 70 | 69 / 69 |
+| Redelivered ticks suppressed (all behind the stream head) | 1 | 1 |
+| New gaps, quarantines, blocked symbols | 0 | 0 |
+| Stale ticks accepted with signals suppressed / BUYs | 36 / 13 | 33 / 9 |
+| Integrity gate | failed (check too strict, see below) | passed, all 5 gates |
+
+Recovery from a crash takes about 80 s, against seconds for a pause, because
+the broker cold-starts and recovers its log. Each crash redelivered exactly
+one tick that the strategy had already accepted; deduplication rejected it.
+
+Run 1 failed the original `no_new_out_of_order` check. The engine counts an
+event behind the stream head as out-of-order before its duplicate check, so
+the single redelivery raised both counters. The check became
+`out_of_order_only_redeliveries`; run 2 passed with the corrected check and
+unchanged application code.
+
+**Dead-man test.** With `FAULT_WATCHDOG_SECONDS=45`, the fault suite was
+`SIGKILL`ed 4 s into a broker crash, so its own restore could not run. Kafka
+was still down 10 s later; the watchdog started it at 49 s and
+`verify-pipeline.py` then passed.
 
 ## Interview discussion
 
