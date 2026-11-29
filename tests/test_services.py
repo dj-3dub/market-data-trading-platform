@@ -78,3 +78,22 @@ def test_wait_overshoot_ignores_shutdown_wakeup(market, monkeypatch, stopping, t
     assert _histogram_count(market.producer_wait_latency) == waits + 1
     assert _histogram_count(market.producer_wait_overshoot) == overshoots + (0 if stopping else 1)
     assert "FAKE" in market.latest
+
+
+def test_producer_thread_gets_kernel_name(market):
+    import sys
+    import threading
+    from pathlib import Path
+
+    result = {}
+
+    def probe():
+        result["named"] = market.name_current_thread(market.PRODUCER_THREAD_NAME)
+        if sys.platform.startswith("linux"):
+            result["comm"] = Path(f"/proc/self/task/{threading.get_native_id()}/comm").read_text().strip()
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    thread.join()
+    if sys.platform.startswith("linux"):
+        assert result == {"named": True, "comm": "md-producer"}
