@@ -52,7 +52,8 @@ TEMPO_CONFIG := monitoring/tempo/tempo.yaml
 	otel-status otel-config \
 	test-unit test-rules test-failures reliability-check \
 	incident test-persistence acceptance \
-	test-replay test-correctness priority2-acceptance
+	test-replay test-correctness priority2-acceptance \
+	baseline
 
 # ==========================================================
 # HELP
@@ -101,6 +102,10 @@ help:
 	@echo "  make test-correctness Run correctness tests"
 	@echo "  make acceptance   Run acceptance workflow"
 	@echo "  make priority2-acceptance Full acceptance"
+	@echo ""
+	@echo "PERFORMANCE"
+	@echo "  make baseline     Collect a read-only latency baseline"
+	@echo "                    (BASELINE_DURATION=300 seconds)"
 	@echo ""
 	@echo "WACKER-WATCH eBPF"
 	@echo "  make agent-deps   Install eBPF dependencies"
@@ -472,3 +477,15 @@ clean:
 
 test-tracing:
 	@python3 scripts/trace-validation.py
+
+# ==========================================================
+# PERFORMANCE
+# ==========================================================
+
+BASELINE_DURATION ?= 300
+
+baseline:
+	@echo "Collecting $(BASELINE_DURATION)s performance baseline from Prometheus..."
+	python3 scripts/performance/baseline_v3.py \
+		--duration $(BASELINE_DURATION) \
+		--output-dir artifacts/performance
