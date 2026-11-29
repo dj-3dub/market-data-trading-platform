@@ -92,6 +92,7 @@ help:
 	@echo "  make test-rules   Validate Prometheus rules"
 	@echo "  make test-tracing Validate live distributed tracing"
 	@echo "  make test-failures Run failure suite"
+	@echo "  make sre-kafka-drill Broker crash drill (SRE_DRILL_ACK=local-lab)"
 	@echo "  make reliability-check Run unit and rule tests"
 	@echo ""
 	@echo "RELIABILITY / ACCEPTANCE"
@@ -418,6 +419,14 @@ test-correctness:
 	@echo "Running correctness suite..."
 	python3 scripts/correctness-suite.py --boundary before
 	python3 scripts/correctness-suite.py --boundary after
+
+.PHONY: sre-kafka-drill
+
+# Destructive to the local lab: crashes the broker. FAULT=pause for SIGSTOP.
+FAULT ?= crash
+
+sre-kafka-drill:
+	python3 scripts/sre-kafka-drill.py --fault $(FAULT)
 
 priority2-acceptance: acceptance
 	@echo "Running Priority 2 acceptance..."
