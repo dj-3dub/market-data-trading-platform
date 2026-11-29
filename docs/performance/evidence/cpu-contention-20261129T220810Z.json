@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "experiment": "cpu-contention",
+  "config": {
+    "mode": "contention",
+    "cpu": 7,
+    "stress_workers": 4,
+    "cpu_limit": null,
+    "phase_seconds": 180,
+    "producer_comm": "md-producer",
+    "short_off_cpu_threshold_ns": 50000000.0
+  },
+  "git_commit": "f43d941509b280e117b4367e24e6d3b96b2df035",
+  "host": {
+    "hostname": "debian",
+    "kernel": "6.12.118+deb13-amd64",
+    "cpu_count": 8
+  },
+  "phases": {
+    "baseline": {
+      "started_at_utc": "2026-11-29T21:58:33.620988+00:00",
+      "finished_at_utc": "2026-11-29T22:01:33.701760+00:00",
+      "metrics": {
+        "overshoot_p50_ms": 0.2523906287353574,
+        "overshoot_p99_ms": 0.4997334448960077,
+        "producer_cycle_p99_ms": 13.068648648648647,
+        "end_to_end_p99_ms": 12.345161290322672,
+        "ticks_per_second": 48.262857142857136,
+        "overshoot_samples": 8687.314285714285,
+        "producer_short_off_cpu_per_second": 318.0571428571428,
+        "producer_off_cpu_events_per_second": 318.0799999999999,
+        "agent_events_per_second": 4725.508571428571,
+        "agent_lost_events": 0.0
+      },
+      "cgroup_cpu": {
+        "periods": 1801,
+        "throttled_periods": 0,
+        "throttled_ratio": 0.0,
+        "throttled_ms_per_second": 0.0,
+        "cpu_ms_per_second": 227.43
+      }
+    },
+    "contention": {
+      "started_at_utc": "2026-11-29T22:01:45.836674+00:00",
+      "finished_at_utc": "2026-11-29T22:04:46.295166+00:00",
+      "metrics": {
+        "overshoot_p50_ms": 0.2724354817792764,
+        "overshoot_p99_ms": 4.729870892018772,
+        "producer_cycle_p99_ms": 15.577906976744087,
+        "end_to_end_p99_ms": 14.481775700934458,
+        "ticks_per_second": 48.01714285714285,
+        "overshoot_samples": 8643.085714285713,
+        "producer_short_off_cpu_per_second": 290.6057142857142,
+        "producer_off_cpu_events_per_second": 290.6057142857142,
+        "agent_events_per_second": 5046.811428571428,
+        "agent_lost_events": 0.0
+      },
+      "cgroup_cpu": {
+        "periods": 1805,
+        "throttled_periods": 0,
+        "throttled_ratio": 0.0,
+        "throttled_ms_per_second": 0.0,
+        "cpu_ms_per_second": 92.05
+      }
+    },
+    "recovery": {
+      "started_at_utc": "2026-11-29T22:04:58.418802+00:00",
+      "finished_at_utc": "2026-11-29T22:07:58.502396+00:00",
+      "metrics": {
+        "overshoot_p50_ms": 0.25274266634867637,
+        "overshoot_p99_ms": 0.6164516129032273,
+        "producer_cycle_p99_ms": 12.908870967741946,
+        "end_to_end_p99_ms": 11.682967032967,
+        "ticks_per_second": 48.451428571428565,
+        "overshoot_samples": 8720.22857142857,
+        "producer_short_off_cpu_per_second": 318.1771428571428,
+        "producer_off_cpu_events_per_second": 318.1771428571428,
+        "agent_events_per_second": 4633.839999999999,
+        "agent_lost_events": 0.0
+      },
+      "cgroup_cpu": {
+        "periods": 1801,
+        "throttled_periods": 0,
+        "throttled_ratio": 0.0,
+        "throttled_ms_per_second": 0.0,
+        "cpu_ms_per_second": 226.06
+      }
+    }
+  },
+  "comparison": {
+    "overshoot_p99_ms": {
+      "contention_vs_baseline": 9.46,
+      "recovery_vs_baseline": 1.23
+    },
+    "producer_cycle_p99_ms": {
+      "contention_vs_baseline": 1.19,
+      "recovery_vs_baseline": 0.99
+    },
+    "end_to_end_p99_ms": {
+      "contention_vs_baseline": 1.17,
+      "recovery_vs_baseline": 0.95
+    },
+    "producer_short_off_cpu_per_second": {
+      "contention_vs_baseline": 0.91,
+      "recovery_vs_baseline": 1.0
+    }
+  },
+  "observations": {
+    "rule": "p99 needs >= 1000 samples per phase; a signal rose if contention >= 2.0x baseline and recovered if recovery <= 1.5x baseline",
+    "application_signal": "rose_and_recovered",
+    "kernel_signal": "no_clear_effect"
+  },
+  "limitations": [
+    "One host and one run; ratios are not a benchmark.",
+    "Histogram quantiles are bucket-interpolated estimates.",
+    "Short off-CPU intervals include brief blocking I/O as well as preemption.",
+    "Contention mode pins the producer to one CPU, itself a change from the default deployment.",
+    "docker update leaves an explicit cpuset or CPU limit; recreate the container to clear it."
+  ]
+}

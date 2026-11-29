@@ -140,7 +140,7 @@ single-host observations, not a benchmark.
 - Latency spikes correlate with **consumer lag** and **processing bottlenecks**
 - Downstream services experience **delayed decision-making** under lag conditions
 - System recovery time is critical to maintaining data freshness
-- Off-CPU changes can be compared with application latency; additional runnable-wait and I/O evidence is needed to attribute causes
+- Off-CPU duration bands separate causes that look identical in application p99: run-queue contention raises 1–10 ms off-CPU waits, while CPU-limit throttling produces waits over 50 ms ([CPU pressure experiment](docs/performance/cpu-experiment.md))
 
 > In trading systems, stale data can be more dangerous than system downtime, as it may lead to incorrect decisions rather than no decisions.
 

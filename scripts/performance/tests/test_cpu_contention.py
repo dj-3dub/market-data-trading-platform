@@ -58,30 +58,42 @@ class RatioTests(unittest.TestCase):
 
 
 class ObservationTests(unittest.TestCase):
-
-    def comparison(self, up, back):
-        return {"overshoot_p99_ms": {"contention_vs_baseline": up, "recovery_vs_baseline": back}}
+    ENOUGH = [9000, 9000, 9000]
 
     def test_too_few_samples_is_not_evidence(self):
-        # Today's 1 tick/s run: ~180 samples per phase, so a p99 rests on ~2.
-        result = experiment.signal_observation(self.comparison(1.54, 0.22), "overshoot_p99_ms",
-                                               [180, 180, 180])
-        self.assertEqual(result, "insufficient_samples")
+        # First 1 tick/s run: ~180 samples per phase, so a p99 rests on ~2.
+        self.assertEqual(experiment.signal_observation([2.84, 4.38, 0.63], [180, 180, 180]),
+                         "insufficient_samples")
 
-    def test_rise_and_recovery(self):
-        result = experiment.signal_observation(self.comparison(4.0, 1.1), "overshoot_p99_ms",
-                                               [9000, 9000, 9000])
-        self.assertEqual(result, "rose_and_recovered")
+    def test_contention_overshoot_rises(self):
+        # 48 ticks/s contention run: 0.93 -> 4.67 -> 0.80 ms.
+        self.assertEqual(experiment.signal_observation([0.93, 4.67, 0.80], self.ENOUGH),
+                         "rose_and_recovered")
 
-    def test_rise_without_recovery_is_not_a_clear_effect(self):
-        result = experiment.signal_observation(self.comparison(4.0, 3.0), "overshoot_p99_ms",
-                                               [9000, 9000, 9000])
-        self.assertEqual(result, "no_clear_effect")
+    def test_small_relative_rise_above_noise_counts(self):
+        # Kernel 1-10 ms band: +25% against <1% baseline-to-recovery noise.
+        self.assertEqual(experiment.signal_observation([52.49, 65.53, 52.81], self.ENOUGH),
+                         "rose_and_recovered")
 
-    def test_missing_sample_count(self):
-        result = experiment.signal_observation(self.comparison(4.0, 1.0), "overshoot_p99_ms",
-                                               [9000, None, 9000])
-        self.assertEqual(result, "insufficient_samples")
+    def test_fall_is_reported(self):
+        self.assertEqual(experiment.signal_observation([53.42, 44.62, 53.14], self.ENOUGH),
+                         "fell_and_recovered")
+
+    def test_change_within_noise_is_no_clear_effect(self):
+        # 0.3 CPU limit: overshoot 0.97 -> 0.97 -> 1.22 ms.
+        self.assertEqual(experiment.signal_observation([0.97, 0.97, 1.22], self.ENOUGH),
+                         "no_clear_effect")
+
+    def test_signal_appearing_from_zero(self):
+        # Throttling: >50 ms intervals 0 -> 1.19 -> 0 per second.
+        self.assertEqual(experiment.signal_observation([0.0, 1.19, 0.0], self.ENOUGH),
+                         "rose_and_recovered")
+
+    def test_missing_values(self):
+        self.assertEqual(experiment.signal_observation([1.0, None, 1.0], self.ENOUGH),
+                         "insufficient_samples")
+        self.assertEqual(experiment.signal_observation([1.0, 4.0, 1.0], [9000, None, 9000]),
+                         "insufficient_samples")
 
 
 class ThrottlingTests(unittest.TestCase):

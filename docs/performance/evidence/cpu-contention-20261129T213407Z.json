@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "experiment": "cpu-contention",
+  "config": {
+    "cpu": 7,
+    "stress_workers": 4,
+    "phase_seconds": 180,
+    "producer_comm": "md-producer",
+    "short_off_cpu_threshold_ns": 50000000.0
+  },
+  "git_commit": "1e10ecdb1a4e0aaebef05a5ef6589c9060302186",
+  "host": {
+    "hostname": "debian",
+    "kernel": "6.12.118+deb13-amd64",
+    "cpu_count": 8
+  },
+  "phases": {
+    "baseline": {
+      "started_at_utc": "2026-11-29T21:24:30.497928+00:00",
+      "finished_at_utc": "2026-11-29T21:27:30.498150+00:00",
+      "metrics": {
+        "overshoot_p50_ms": 0.2559171597633136,
+        "overshoot_p99_ms": 2.8374999999999795,
+        "producer_cycle_p99_ms": 20.67499999999996,
+        "end_to_end_p99_ms": 23.990909090909092,
+        "ticks_per_second": 0.9885714285714284,
+        "producer_short_off_cpu_per_second": 7.097142857142856,
+        "producer_off_cpu_events_per_second": 9.09142857142857,
+        "agent_events_per_second": 2465.4778512394873,
+        "agent_lost_events": 0.0
+      }
+    },
+    "contention": {
+      "started_at_utc": "2026-11-29T21:27:42.535568+00:00",
+      "finished_at_utc": "2026-11-29T21:30:43.149786+00:00",
+      "metrics": {
+        "overshoot_p50_ms": 0.2668711656441718,
+        "overshoot_p99_ms": 4.383333333333334,
+        "producer_cycle_p99_ms": 14.47142857142857,
+        "end_to_end_p99_ms": 21.271428571428558,
+        "ticks_per_second": 0.9942857142857141,
+        "producer_short_off_cpu_per_second": 4.011428571428571,
+        "producer_off_cpu_events_per_second": 6.011428571428571,
+        "agent_events_per_second": 2822.939950587301,
+        "agent_lost_events": 0.0
+      }
+    },
+    "recovery": {
+      "started_at_utc": "2026-11-29T21:30:55.190672+00:00",
+      "finished_at_utc": "2026-11-29T21:33:55.190903+00:00",
+      "metrics": {
+        "overshoot_p50_ms": 0.2529069767441861,
+        "overshoot_p99_ms": 0.6299999999999935,
+        "producer_cycle_p99_ms": 13.757142857142851,
+        "end_to_end_p99_ms": 19.779999999999966,
+        "ticks_per_second": 0.9942857142857141,
+        "producer_short_off_cpu_per_second": 6.0857142857142845,
+        "producer_off_cpu_events_per_second": 8.074285714285713,
+        "agent_events_per_second": 2358.1861653420906,
+        "agent_lost_events": 0.0
+      }
+    }
+  },
+  "comparison": {
+    "overshoot_p99_ms": {
+      "contention_vs_baseline": 1.54,
+      "recovery_vs_baseline": 0.22
+    },
+    "producer_cycle_p99_ms": {
+      "contention_vs_baseline": 0.7,
+      "recovery_vs_baseline": 0.67
+    },
+    "end_to_end_p99_ms": {
+      "contention_vs_baseline": 0.89,
+      "recovery_vs_baseline": 0.82
+    },
+    "producer_short_off_cpu_per_second": {
+      "contention_vs_baseline": 0.57,
+      "recovery_vs_baseline": 0.86
+    }
+  },
+  "observations": {
+    "application_signal_rose_and_recovered": true,
+    "kernel_signal_rose_and_recovered": false
+  },
+  "limitations": [
+    "One host and one run; ratios are not a benchmark.",
+    "Histogram quantiles are bucket-interpolated estimates.",
+    "Short off-CPU intervals include brief blocking I/O as well as preemption.",
+    "Pinning to one CPU is itself a change from the default deployment.",
+    "docker update leaves an explicit cpuset; recreate the container to clear it."
+  ]
+}

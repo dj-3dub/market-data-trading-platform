@@ -18,6 +18,9 @@ cycle latency, end-to-end tick latency, and Wacker-Watch's off-CPU intervals
 of 1-10 ms for the producer threads (comm "md-producer"). Run-queue waits
 land in that band, while brief I/O blocks fall below 1 ms and the sleeps
 between ticks above 10 ms, as long as TICK_INTERVAL_SECONDS exceeds 10 ms.
+CFS throttling parks the cgroup until the next 100 ms period, so it shows as
+off-CPU intervals over 50 ms, which only stand out when ticks are faster than
+that (e.g. TICK_INTERVAL_SECONDS=0.015).
 
 The producer's CPU affinity and limit are always restored, even on failure.
 The container's cgroup throttling counters are recorded for every phase.
@@ -41,12 +44,16 @@ PRODUCER_COMM = "md-producer"
 # Wacker-Watch bucket bounds (ns) for the run-queue wait band.
 WAIT_BAND_LOW_LE = "1e+06"   # 1 ms
 WAIT_BAND_HIGH_LE = "1e+07"  # 10 ms
+LONG_OFF_CPU_LE = "5e+07"    # 50 ms, the largest finite bucket
 SCRAPE_SETTLE_SECONDS = 12  # two 5 s scrapes plus margin
 # A p99 needs enough samples to mean anything: 1000 per phase puts ten
 # observations above it. At 1 tick/s a 180 s phase has only ~180.
 MIN_PHASE_SAMPLES = 1000
-RISE_FACTOR = 2.0
-RECOVERED_FACTOR = 1.5
+# A change counts when it is this many times larger than the run's own
+# baseline-to-recovery difference (with a floor of 1% of baseline), so the
+# rule adapts to each signal's noise instead of using one fixed ratio.
+SIGNAL_TO_NOISE = 5.0
+NOISE_FLOOR = 0.01
 
 
 def quantile(metric, q, window, selector=""):
@@ -73,6 +80,7 @@ def phase_queries(window):
         "producer_wait_band_per_second":
             f"{bucket(WAIT_BAND_HIGH_LE)} - {bucket(WAIT_BAND_LOW_LE)}",
         "producer_sub_ms_off_cpu_per_second": bucket(WAIT_BAND_LOW_LE),
+        "producer_long_off_cpu_per_second": f'{bucket("+Inf")} - {bucket(LONG_OFF_CPU_LE)}',
         "producer_off_cpu_events_per_second":
             f"sum(rate(wacker_watch_off_cpu_duration_ns_count{md}[{w}s]))",
         "agent_events_per_second":
@@ -187,14 +195,23 @@ def ratio(after, before):
     return round(after / before, 2)
 
 
-def signal_observation(comparison, key, samples):
-    """'rose_and_recovered', 'no_clear_effect' or 'insufficient_samples'."""
+def signal_observation(values, samples):
+    """Classify one signal from its (baseline, contention, recovery) values.
+
+    Returns 'rose_and_recovered', 'fell_and_recovered', 'no_clear_effect' or
+    'insufficient_samples'.
+    """
     if any(count is None or count < MIN_PHASE_SAMPLES for count in samples):
         return "insufficient_samples"
-    up = comparison[key]["contention_vs_baseline"]
-    back = comparison[key]["recovery_vs_baseline"]
-    if up is not None and back is not None and up >= RISE_FACTOR and back <= RECOVERED_FACTOR:
-        return "rose_and_recovered"
+    base, load, rec = values
+    if base is None or load is None or rec is None:
+        return "insufficient_samples"
+    noise = max(abs(rec - base), NOISE_FLOOR * abs(base))
+    change = load - base
+    if noise and abs(change) >= SIGNAL_TO_NOISE * noise:
+        return "rose_and_recovered" if change > 0 else "fell_and_recovered"
+    if not noise and change:
+        return "rose_and_recovered" if change > 0 else "fell_and_recovered"
     return "no_clear_effect"
 
 
@@ -278,7 +295,7 @@ def main():
 
     base, load, rec = (phases[p]["metrics"] for p in ("baseline", "contention", "recovery"))
     keys = ("overshoot_p99_ms", "producer_cycle_p99_ms", "end_to_end_p99_ms",
-            "producer_wait_band_per_second")
+            "producer_wait_band_per_second", "producer_long_off_cpu_per_second")
     comparison = {
         key: {
             "contention_vs_baseline": ratio(load[key], base[key]),
@@ -306,12 +323,12 @@ def main():
         "phases": phases,
         "comparison": comparison,
         "observations": {
-            "rule": (f"p99 needs >= {MIN_PHASE_SAMPLES} samples per phase; a signal rose if "
-                     f"contention >= {RISE_FACTOR}x baseline and recovered if recovery <= "
-                     f"{RECOVERED_FACTOR}x baseline"),
-            "application_signal": signal_observation(comparison, "overshoot_p99_ms", samples),
-            "kernel_signal": signal_observation(
-                comparison, "producer_wait_band_per_second", samples),
+            "rule": (f">= {MIN_PHASE_SAMPLES} samples per phase; a change counts when it is "
+                     f">= {SIGNAL_TO_NOISE:g}x the baseline-to-recovery difference "
+                     f"(floor {NOISE_FLOOR:.0%} of baseline)"),
+            **{key: signal_observation(
+                [phases[p]["metrics"][key] for p in ("baseline", "contention", "recovery")],
+                samples) for key in keys},
         },
         "limitations": [
             "One host and one run; ratios are not a benchmark.",

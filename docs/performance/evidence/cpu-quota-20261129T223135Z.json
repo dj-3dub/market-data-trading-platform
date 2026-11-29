@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "experiment": "cpu-contention",
+  "config": {
+    "mode": "quota",
+    "cpu": null,
+    "stress_workers": null,
+    "cpu_limit": 0.2,
+    "phase_seconds": 180,
+    "producer_comm": "md-producer",
+    "off_cpu_wait_band_ns": [
+      1000000.0,
+      10000000.0
+    ]
+  },
+  "git_commit": "e87a1f379a4ec9deb3ee08179c7ae30a1cfeab28",
+  "host": {
+    "hostname": "debian",
+    "kernel": "6.12.118+deb13-amd64",
+    "cpu_count": 8
+  },
+  "phases": {
+    "baseline": {
+      "started_at_utc": "2026-11-29T22:21:58.609913+00:00",
+      "finished_at_utc": "2026-11-29T22:24:58.688272+00:00",
+      "metrics": {
+        "overshoot_p50_ms": 0.25379609544468545,
+        "overshoot_p99_ms": 0.8939622641509432,
+        "producer_cycle_p99_ms": 13.763829787234009,
+        "end_to_end_p99_ms": 9.993123017860123,
+        "ticks_per_second": 48.13714285714285,
+        "overshoot_samples": 8664.685714285713,
+        "producer_wait_band_per_second": 53.417142857142835,
+        "producer_sub_ms_off_cpu_per_second": 301.9885714285714,
+        "producer_off_cpu_events_per_second": 451.75428571428563,
+        "agent_events_per_second": 4753.851428571428,
+        "agent_lost_events": 0.0
+      },
+      "cgroup_cpu": {
+        "periods": 1801,
+        "throttled_periods": 0,
+        "throttled_ratio": 0.0,
+        "throttled_ms_per_second": 0.0,
+        "cpu_ms_per_second": 236.74
+      }
+    },
+    "contention": {
+      "started_at_utc": "2026-11-29T22:25:10.816907+00:00",
+      "finished_at_utc": "2026-11-29T22:28:11.165489+00:00",
+      "metrics": {
+        "overshoot_p50_ms": 0.255653175860579,
+        "overshoot_p99_ms": 2.4423076923076894,
+        "producer_cycle_p99_ms": 60.11797752808978,
+        "end_to_end_p99_ms": 37.338607594936526,
+        "ticks_per_second": 40.56571428571428,
+        "overshoot_samples": 7302.857142857142,
+        "producer_wait_band_per_second": 44.62285714285713,
+        "producer_sub_ms_off_cpu_per_second": 247.88571428571424,
+        "producer_off_cpu_events_per_second": 385.22857142857134,
+        "agent_events_per_second": 4490.74857142857,
+        "agent_lost_events": 0.0
+      },
+      "cgroup_cpu": {
+        "periods": 1804,
+        "throttled_periods": 1711,
+        "throttled_ratio": 0.948,
+        "throttled_ms_per_second": 182.88,
+        "cpu_ms_per_second": 199.92
+      }
+    },
+    "recovery": {
+      "started_at_utc": "2026-11-29T22:28:23.302355+00:00",
+      "finished_at_utc": "2026-11-29T22:31:23.381879+00:00",
+      "metrics": {
+        "overshoot_p50_ms": 0.2538229981938591,
+        "overshoot_p99_ms": 0.9355102040816388,
+        "producer_cycle_p99_ms": 14.283139534883654,
+        "end_to_end_p99_ms": 11.862790697674553,
+        "ticks_per_second": 48.18857142857142,
+        "overshoot_samples": 8672.914285714285,
+        "producer_wait_band_per_second": 53.13714285714286,
+        "producer_sub_ms_off_cpu_per_second": 298.1771428571428,
+        "producer_off_cpu_events_per_second": 447.71428571428567,
+        "agent_events_per_second": 4816.497142857142,
+        "agent_lost_events": 0.0
+      },
+      "cgroup_cpu": {
+        "periods": 1801,
+        "throttled_periods": 0,
+        "throttled_ratio": 0.0,
+        "throttled_ms_per_second": 0.0,
+        "cpu_ms_per_second": 236.44
+      }
+    }
+  },
+  "comparison": {
+    "overshoot_p99_ms": {
+      "contention_vs_baseline": 2.73,
+      "recovery_vs_baseline": 1.05
+    },
+    "producer_cycle_p99_ms": {
+      "contention_vs_baseline": 4.37,
+      "recovery_vs_baseline": 1.04
+    },
+    "end_to_end_p99_ms": {
+      "contention_vs_baseline": 3.74,
+      "recovery_vs_baseline": 1.19
+    },
+    "producer_wait_band_per_second": {
+      "contention_vs_baseline": 0.84,
+      "recovery_vs_baseline": 0.99
+    }
+  },
+  "observations": {
+    "rule": "p99 needs >= 1000 samples per phase; a signal rose if contention >= 2.0x baseline and recovered if recovery <= 1.5x baseline",
+    "application_signal": "rose_and_recovered",
+    "kernel_signal": "no_clear_effect"
+  },
+  "limitations": [
+    "One host and one run; ratios are not a benchmark.",
+    "Histogram quantiles are bucket-interpolated estimates.",
+    "The 1-10 ms band can include slow blocking I/O as well as run-queue waits.",
+    "md-producer covers the producer thread and the Kafka sender thread it creates.",
+    "Contention mode pins the producer to one CPU, itself a change from the default deployment.",
+    "docker update leaves an explicit cpuset or CPU limit; recreate the container to clear it."
+  ]
+}
