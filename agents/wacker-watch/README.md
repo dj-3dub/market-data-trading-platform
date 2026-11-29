@@ -69,6 +69,27 @@ to 15 characters. Different threads/processes/containers can share the same name
 Percentiles describe only intervals **greater than 50,000 ns**, not the full
 off-CPU distribution. A large value is not proof of scheduler contention.
 
+`wacker_watch_lost_events_total` counts events dropped because the perf ring
+buffer was full (the `Possibly lost N samples` log line). Its size is
+`WACKER_PERF_BUFFER_PAGES` pages per CPU (default 64).
+
+### Silent-agent alert
+
+`WackerWatchSilent` fires when the agent is scraped (`up == 1`) but has
+recorded no off-CPU events for 10 minutes. A busy host produces thousands per
+second, so silence means the probe stopped observing, not that the host is idle.
+
+Before the probe's `start_times` map became an LRU hash, tasks that exited
+while off-CPU leaked one entry each. After about four days of container
+healthchecks the 10,240-entry map was full, `update()` failed silently and the
+event rate fell to zero. Running 24,000 short-lived processes reproduced it in
+minutes (about 2,900 to 18 events/s). If the alert fires:
+
+1. Check `rate(wacker_watch_off_cpu_duration_ns_count[5m])` and
+   `rate(wacker_watch_lost_events_total[5m])`.
+2. Confirm the running image includes the LRU map (`make agent-up` rebuilds it).
+3. Restart the agent; a recovering event rate confirms a stalled probe.
+
 The metric was renamed from `wacker_watch_sched_jitter_ns` to
 `wacker_watch_off_cpu_duration_ns`. Historical series are retained in Prometheus,
 but the new dashboard queries only the new metric. Rebuild the agent when
@@ -205,7 +226,8 @@ and no host firewall rule is needed.
 | Garbled process names / offsets | `EventT` in `wacker_watch.py` drifted from `struct event_t` in the C source |
 | No metrics in Grafana | Check `make ps`; the agent is only present when started with `make agent-up` or `make agent-run` |
 | `host.docker.internal:8001` target down | Host firewall blocking Docker → `sudo ufw allow 8001/tcp`, or use `make agent-up` |
-| Metrics stop after a burst | Perf buffer overflow under high event rates — see ring buffer in the roadmap |
+| Metrics stop after a burst | Perf buffer overflow; check `wacker_watch_lost_events_total` and raise `WACKER_PERF_BUFFER_PAGES` |
+| Event rate falls to zero over days, `up` still 1 | Leaked `start_times` entries filled the map (fixed by the LRU map). See [Silent-agent alert](#silent-agent-alert) |
 | Nothing under `process_name` | Expected on an idle host; run `make agent-stress` to generate load |
 
 ## Future Enhancements

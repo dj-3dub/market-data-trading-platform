@@ -1,0 +1,44 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 30s
+tests:
+  - name: scraped agent with no events fires WackerWatchSilent
+    interval: 30s
+    input_series:
+      - series: 'up{job="wacker-watch",instance="wacker-watch:8001"}'
+        values: '1x40'
+      - series: 'wacker_watch_off_cpu_duration_ns_count{process_name="python3"}'
+        values: '5000x40'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: WackerWatchSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: wacker-watch
+              instance: wacker-watch:8001
+            exp_annotations:
+              summary: Wacker-Watch is scraped but has recorded no off-CPU events
+              runbook: agents/wacker-watch/README.md
+
+  - name: flowing events keep WackerWatchSilent quiet
+    interval: 30s
+    input_series:
+      - series: 'up{job="wacker-watch",instance="wacker-watch:8001"}'
+        values: '1x40'
+      - series: 'wacker_watch_off_cpu_duration_ns_count{process_name="python3"}'
+        values: '0+3000x40'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: WackerWatchSilent
+        exp_alerts: []
+
+  - name: an unreachable agent is not reported as silent
+    interval: 30s
+    input_series:
+      - series: 'up{job="wacker-watch",instance="wacker-watch:8001"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: WackerWatchSilent
+        exp_alerts: []

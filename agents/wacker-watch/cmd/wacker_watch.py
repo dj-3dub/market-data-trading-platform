@@ -3,7 +3,7 @@ import ctypes
 import os
 from pathlib import Path
 from bcc import BPF
-from prometheus_client import start_http_server, Histogram
+from prometheus_client import start_http_server, Counter, Histogram
 
 # Port 8001 is reserved for this agent so it never collides with the trading
 # platform's api-gateway, which is published on host port 8000.
@@ -26,6 +26,15 @@ WACKER_OFF_CPU_HIST = Histogram(
     ['process_name'],
     buckets=LATENCY_BUCKETS
 )
+
+WACKER_LOST_EVENTS = Counter(
+    'wacker_watch_lost_events_total',
+    'Off-CPU events dropped because the perf buffer was full'
+)
+
+# Pages per CPU for the perf ring buffer. BCC's default of 8 overflowed during
+# scheduler bursts ("Possibly lost N samples").
+PERF_BUFFER_PAGES = int(os.environ.get('WACKER_PERF_BUFFER_PAGES', '64'))
 
 # 2. The Kernel-Space eBPF C Code
 # Load the eBPF program from the bpf source file so it can be maintained separately.
@@ -94,7 +103,11 @@ def main():
 
     event_type = resolve_event_type(b)
     table = b["latency_events"]
-    table.open_perf_buffer(make_event_decoder(table, event_type))
+    table.open_perf_buffer(
+        make_event_decoder(table, event_type),
+        page_cnt=PERF_BUFFER_PAGES,
+        lost_cb=WACKER_LOST_EVENTS.inc,
+    )
 
     # Start Prometheus HTTP metrics server
     start_http_server(METRICS_PORT)
