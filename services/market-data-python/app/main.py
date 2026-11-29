@@ -57,17 +57,30 @@ producer_cycle_latency = Histogram(
     buckets=PERF_BUCKETS,
 )
 
-producer_wait_latency = Histogram(
-    "market_data_producer_wait_seconds",
-    "Actual producer wait duration",
-    buckets=PERF_BUCKETS,
-)
 interval = float(os.getenv("TICK_INTERVAL_SECONDS", "1"))
 symbols = tuple(os.getenv("MARKET_SYMBOLS", "FAKE,FAKE2,FAKE3").split(","))
 if interval <= 0 or interval * len(symbols) >= 10 or not symbols or len(set(symbols)) != len(symbols) or any(
     not re.fullmatch(r"FAKE[0-9]*", symbol) for symbol in symbols
 ):
     raise ValueError("Use distinct FAKE symbols and a positive interval with one full round under 10 seconds")
+
+# The wait is a fixed stop.wait(interval), so its distribution sits just
+# above the interval. Buckets relative to the interval keep quantiles
+# meaningful; the overshoot histogram isolates timer wake-up lateness.
+producer_wait_latency = Histogram(
+    "market_data_producer_wait_seconds",
+    "Actual producer wait duration",
+    buckets=tuple(sorted(
+        {interval * fraction for fraction in (0.5, 0.9, 0.99)}
+        | {interval + offset for offset in (0.0, *PERF_BUCKETS)}
+    )),
+)
+
+producer_wait_overshoot = Histogram(
+    "market_data_producer_wait_overshoot_seconds",
+    "Producer wait duration beyond the configured interval",
+    buckets=PERF_BUCKETS,
+)
 lock = Lock()
 latest = {}
 last_published = {}
@@ -180,10 +193,15 @@ def publish_loop():
                 )
 
             wait_started = time.monotonic()
-            stop.wait(interval)
-            producer_wait_latency.observe(
-                time.monotonic() - wait_started
-            )
+            stopping = stop.wait(interval)
+            waited = time.monotonic() - wait_started
+            producer_wait_latency.observe(waited)
+
+            # A shutdown wake-up is early by design, not timer lateness.
+            if not stopping:
+                producer_wait_overshoot.observe(
+                    max(0.0, waited - interval)
+                )
 
     except Exception as error:
         worker_failure = str(error)

@@ -51,3 +51,30 @@ def test_market_symbol_and_staleness(market, monkeypatch):
     monkeypatch.setattr(market, "latest", {"FAKE": {"symbol": "FAKE", "timestamp": 1}})
     monkeypatch.setattr(market, "last_published", {})
     assert market.ready().status_code == 503
+
+
+def _histogram_count(histogram):
+    return next(
+        sample.value
+        for sample in histogram.collect()[0].samples
+        if sample.name.endswith("_count")
+    )
+
+
+@pytest.mark.parametrize("stopping", [False, True])
+def test_wait_overshoot_ignores_shutdown_wakeup(market, monkeypatch, stopping, tmp_path):
+    from journal import Journal
+    monkeypatch.setattr(market, "open_journal", lambda: Journal(tmp_path / "producer.sqlite", market.symbols))
+    monkeypatch.setattr(market, "KafkaProducer", lambda **kwargs: MagicMock())
+    monkeypatch.setattr(market, "latest", {})
+    monkeypatch.setattr(market, "last_published", {})
+    stop = MagicMock()
+    stop.is_set.side_effect = [False, True]
+    stop.wait.return_value = stopping
+    monkeypatch.setattr(market, "stop", stop)
+    waits = _histogram_count(market.producer_wait_latency)
+    overshoots = _histogram_count(market.producer_wait_overshoot)
+    market.publish_loop()
+    assert _histogram_count(market.producer_wait_latency) == waits + 1
+    assert _histogram_count(market.producer_wait_overshoot) == overshoots + (0 if stopping else 1)
+    assert "FAKE" in market.latest

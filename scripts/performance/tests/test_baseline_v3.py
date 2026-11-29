@@ -91,6 +91,43 @@ class HistogramTests(unittest.TestCase):
         self.assertIsNone(result)
 
 
+class OptionalHistogramTests(unittest.TestCase):
+
+    def test_stage_histograms_are_optional(self):
+        self.assertTrue(
+            set(baseline.OPTIONAL_HISTOGRAMS).isdisjoint(
+                baseline.HISTOGRAMS
+            )
+        )
+
+        for metric in baseline.OPTIONAL_HISTOGRAMS.values():
+            self.assertTrue(metric.startswith("market_data_"))
+            self.assertTrue(metric.endswith("_seconds_bucket"))
+
+    def test_summary_keeps_unavailable_as_none(self):
+        summary = baseline.latency_summary({
+            "producer_cycle": None,
+            "end_to_end_latency": {
+                "observations": 10.0,
+                "p50_ms": 1.0,
+                "p95_ms": 2.0,
+                "p99_ms": 3.0,
+                "bucket_deltas": {"+Inf": 10.0},
+            },
+        })
+
+        self.assertIsNone(summary["producer_cycle"])
+        self.assertEqual(
+            summary["end_to_end_latency"],
+            {
+                "observations": 10.0,
+                "p50_ms": 1.0,
+                "p95_ms": 2.0,
+                "p99_ms": 3.0,
+            },
+        )
+
+
 class LabelTests(unittest.TestCase):
 
     def test_metric_name_ignored(self):
