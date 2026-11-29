@@ -356,7 +356,7 @@ agent-smoke:
 
 test-unit:
 	@echo "Running Python unit tests..."
-	python3 -m pytest tests
+	python3 -m pytest tests labs/market-data-network/tests scripts/performance/tests
 	@echo "Running .NET tests..."
 	dotnet test services/strategy-csharp/tests
 
