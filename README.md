@@ -24,6 +24,10 @@ queries and the final live pipeline check passed. Local suites passed 30 Python
 and 18 C# tests. See [validation evidence and limits](docs/testing/priority-2-validation.md)
 and the [Priority 2 runbook](docs/operations/priority-2.md).
 
+Per-stage producer instrumentation and a reproducible
+[performance baseline](docs/performance/baseline.md) measure where latency goes
+at 1 and 48 ticks/s.
+
 
 ---
 
@@ -120,10 +124,16 @@ propagation can directly impact downstream decision-making.
 
 ### Measuring latency
 
-Use the provisioned latency dashboard to measure p50/p95/p99 on your host.
+Use the provisioned latency dashboard to watch p50/p95/p99 live, and
+`make baseline` to record a scrape-aware 300 s baseline as JSON.
 `strategy_tick_latency_seconds` measures generation-to-strategy-processing
-latency; API response time is measured separately. Results depend on host load
-and injected incidents. The repository does not publish a reproducible benchmark.
+latency; API response time is measured separately.
+
+The [performance baseline](docs/performance/baseline.md) breaks the producer
+down by stage at 1 and 48 ticks/s on one lab host. Kafka publish is about 60%
+of each producer cycle (3.8–4.1 ms median), end-to-end p99 was 10 ms at
+48 ticks/s, and the tail under load comes from outbox commits. These are
+single-host observations, not a benchmark.
 
 ### Key Observations
 
