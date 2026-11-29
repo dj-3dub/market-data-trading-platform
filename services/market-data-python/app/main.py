@@ -99,6 +99,31 @@ def close_producer(producer, timeout):
         log.exception("Kafka producer cleanup failed")
 
 
+PRODUCER_THREAD_NAME = "md-producer"
+
+
+def name_current_thread(name):
+    """Set the kernel thread name (comm) so eBPF tools can attribute it.
+
+    Without this the producer thread shares comm "uvicorn" with every other
+    uvicorn worker on the host, including the API gateway. Best effort:
+    non-Linux hosts keep the inherited name.
+    """
+    try:
+        import ctypes
+
+        PR_SET_NAME = 15
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(PR_SET_NAME, name.encode()[:15], 0, 0, 0) == 0
+    except (AttributeError, OSError):
+        return False
+
+
+def run_producer():
+    name_current_thread(PRODUCER_THREAD_NAME)
+    publish_loop()
+
+
 def publish_loop():
     global worker_failure
 
@@ -223,7 +248,7 @@ async def lifespan(app):
     worker_failure = None
     configure_tracing()
     stop.clear()
-    worker = Thread(target=publish_loop, daemon=True)
+    worker = Thread(target=run_producer, name=PRODUCER_THREAD_NAME, daemon=True)
     worker.start()
     yield
     stop.set()
