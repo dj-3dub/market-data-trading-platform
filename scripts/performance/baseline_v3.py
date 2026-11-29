@@ -35,6 +35,18 @@ HISTOGRAMS = {
     "processing_latency": "strategy_processing_time_seconds_bucket",
 }
 
+# Per-stage producer histograms (added with the producer stage
+# instrumentation). Older producer images do not export them, so a
+# missing family is reported as unavailable rather than failing the run.
+OPTIONAL_HISTOGRAMS = {
+    "producer_journal_prepare": "market_data_journal_prepare_seconds_bucket",
+    "producer_kafka_publish": "market_data_kafka_publish_seconds_bucket",
+    "producer_journal_ack": "market_data_journal_ack_seconds_bucket",
+    "producer_cycle": "market_data_producer_cycle_seconds_bucket",
+    "producer_wait": "market_data_producer_wait_seconds_bucket",
+    "producer_wait_overshoot": "market_data_producer_wait_overshoot_seconds_bucket",
+}
+
 LAG_METRIC = "kafka_consumergroup_lag"
 
 
@@ -292,11 +304,12 @@ def histogram_quantile(buckets, quantile):
 
 
 def collect_histogram(
-    base, name, metric, start, end, step
+    base, name, metric, start, end, step, series=None
 ):
-    series = scrape_samples(
-        base, metric, start, end, step
-    )
+    if series is None:
+        series = scrape_samples(
+            base, metric, start, end, step
+        )
 
     if not series:
         raise RuntimeError(
@@ -381,6 +394,23 @@ def collect_histogram(
         "first_sample_utc": utc(reference_times[0]),
         "last_sample_utc": utc(reference_times[-1]),
         "bucket_deltas": deltas,
+    }
+
+
+def latency_summary(histograms):
+    """Console summary; unavailable optional histograms stay None."""
+    return {
+        name: None if data is None else {
+            key: value
+            for key, value in data.items()
+            if key in (
+                "observations",
+                "p50_ms",
+                "p95_ms",
+                "p99_ms",
+            )
+        }
+        for name, data in histograms.items()
     }
 
 
@@ -639,6 +669,34 @@ def main():
             args.step,
         )
 
+    for name, metric in OPTIONAL_HISTOGRAMS.items():
+        series = scrape_samples(
+            args.prometheus,
+            metric,
+            started,
+            finished,
+            args.step,
+        )
+
+        if not series:
+            histograms[name] = None
+            unavailable_optional[name] = metric
+
+            print(
+                f"WARN: Optional metric unavailable: {metric}"
+            )
+            continue
+
+        histograms[name] = collect_histogram(
+            args.prometheus,
+            name,
+            metric,
+            started,
+            finished,
+            args.step,
+            series=series,
+        )
+
     print("Collecting Kafka lag...")
 
     lag = collect_lag(
@@ -740,19 +798,7 @@ def main():
     print("=== Performance Baseline v3 ===")
     print(json.dumps({
         "throughput": report["throughput"],
-        "latency": {
-            name: {
-                key: value
-                for key, value in data.items()
-                if key in (
-                    "observations",
-                    "p50_ms",
-                    "p95_ms",
-                    "p99_ms",
-                )
-            }
-            for name, data in histograms.items()
-        },
+        "latency": latency_summary(histograms),
         "kafka_lag": lag,
         "unavailable_optional_metrics": unavailable_optional,
         "validation": report["validation"],
