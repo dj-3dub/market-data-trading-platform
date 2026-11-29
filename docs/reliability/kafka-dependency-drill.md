@@ -56,7 +56,8 @@ Between the two snapshots the drill requires:
 | Check | Meaning |
 |-------|---------|
 | `each_sequence_accepted_once` | Δaccepted equals the summed per-stream sequence advance: every source sequence was accepted, none twice. Redelivered ticks were therefore rejected as duplicates and could not BUY twice |
-| `no_new_gaps`, `no_new_out_of_order`, `no_new_quarantine` | The fault did not break ordering or poison any event |
+| `no_new_gaps`, `no_new_quarantine` | The fault did not break ordering or poison any event |
+| `out_of_order_only_redeliveries` | Δout-of-order ≤ Δduplicates. The engine counts any event behind the stream head as out-of-order before its duplicate check, so a redelivered old tick raises both; with no gaps and each sequence accepted once, nothing else can arrive behind the head |
 | `sequences_never_regress` | No stream moved backwards |
 | `no_buy_on_stale_ticks` | Δtrades ≤ Δaccepted − Δstale; ticks that aged during the outage are accepted with signals suppressed |
 | `no_blocked_symbols` | No symbol needs manual sequence recovery afterwards |
