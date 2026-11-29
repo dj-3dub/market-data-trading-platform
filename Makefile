@@ -375,7 +375,7 @@ test-rules:
 		-v "$(CURDIR)/monitoring/prometheus:/etc/prometheus:ro" \
 		-w /etc/prometheus \
 		$(PROM_IMAGE) \
-		test rules slo.test.yml
+		test rules slo.test.yml alerts.test.yml
 
 test-failures:
 	@echo "Running failure injection suite..."

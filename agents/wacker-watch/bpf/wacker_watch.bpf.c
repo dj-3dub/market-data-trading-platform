@@ -1,6 +1,13 @@
 #include <linux/sched.h>
 
-BPF_HASH(start_times, u32, u64);
+/*
+ * LRU, not a plain hash: a task that exits while off-CPU is never switched
+ * back in, so its entry is never deleted. With BPF_HASH those entries leaked
+ * until the map filled (10240 by default), update() failed silently and the
+ * agent stopped emitting events while still reporting up=1. An LRU map
+ * evicts the stalest entries instead, so leaked tasks age out.
+ */
+BPF_TABLE("lru_hash", u32, u64, start_times, 16384);
 BPF_PERF_OUTPUT(latency_events);
 
 struct event_t {

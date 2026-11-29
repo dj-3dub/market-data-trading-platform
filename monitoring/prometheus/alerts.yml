@@ -32,6 +32,23 @@ groups:
           summary: 'Sequence recovery is required for {{ $labels.symbol }}'
           runbook: docs/operations/priority-2.md
 
+  - name: kernel-signal
+    rules:
+      # Any busy Linux host produces thousands of >50 us off-CPU intervals per
+      # second, so a scraped agent reporting none has stopped observing. A full
+      # BPF map once caused exactly this while the target still showed up=1.
+      - alert: WackerWatchSilent
+        expr: |
+          up{job="wacker-watch"} == 1
+          unless on()
+          sum(rate(wacker_watch_off_cpu_duration_ns_count[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Wacker-Watch is scraped but has recorded no off-CPU events
+          runbook: agents/wacker-watch/README.md
+
   - name: market-data-feed-reliability
     rules:
       - alert: MarketDataFeedStale

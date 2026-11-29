@@ -99,6 +99,7 @@ jobs:
 
           for required in ('TRACEPOINT_PROBE(sched, sched_switch)',
                            'BPF_PERF_OUTPUT(latency_events)',
+                           'BPF_TABLE("lru_hash"',
                            'struct event_t'):
               if required not in src:
                   print(f'FAIL: missing {required!r}'); ok = False
