@@ -61,11 +61,11 @@ def eventually(check, timeout=120):
 
 
 def offsets():
-    description = kafka("kafka-consumer-groups", "--group", "strategy-engine-v1", "--describe")
+    description = kafka("kafka-consumer-groups", "--group", "strategy-engine-v2", "--describe")
     result = {}
     for line in description.splitlines():
         fields = line.split()
-        if len(fields) >= 4 and fields[0] == "strategy-engine-v1" and fields[2].isdigit() and fields[3].isdigit():
+        if len(fields) >= 4 and fields[0] == "strategy-engine-v2" and fields[2].isdigit() and fields[3].isdigit():
             result[f"{fields[1]}:{fields[2]}"] = int(fields[3])
     if not result:
         raise ValueError("No committed strategy offsets found")

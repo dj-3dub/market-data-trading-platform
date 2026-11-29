@@ -61,8 +61,8 @@ def test_compose_storage_access_and_internal_kafka_contract():
             assert all(port.startswith("127.0.0.1:") for port in ports), name
     expected = {
         "kafka": {"kafka-data:/var/lib/kafka/data"},
-        "market-data": {"producer-state:/data"},
-        "strategy-engine": {"strategy-state:/data"},
+        "market-data": {"producer-state-v2:/data"},
+        "strategy-engine": {"strategy-state-v2:/data"},
         "zookeeper": {"zookeeper-data:/var/lib/zookeeper/data", "zookeeper-log:/var/lib/zookeeper/log"},
         "grafana": {"grafana-data:/var/lib/grafana"},
         "prometheus": {"prometheus-data:/prometheus"},
