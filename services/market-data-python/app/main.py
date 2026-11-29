@@ -27,6 +27,41 @@ log = logging.getLogger("uvicorn.error")
 published = Counter("market_data_messages_published_total", "Ticks acknowledged by Kafka")
 errors = Counter("market_data_publish_errors_total", "Failed publication attempts")
 latency = Histogram("price_tick_latency_seconds", "Tick preparation and publication latency")
+PERF_BUCKETS = (
+    0.0005, 0.001, 0.0025, 0.005, 0.0075,
+    0.01, 0.015, 0.025, 0.05, 0.1,
+    0.25, 0.5, 1.0, 5.0,
+)
+
+journal_prepare_latency = Histogram(
+    "market_data_journal_prepare_seconds",
+    "Duration of durable tick preparation",
+    buckets=PERF_BUCKETS,
+)
+
+kafka_publish_latency = Histogram(
+    "market_data_kafka_publish_seconds",
+    "Duration of synchronous Kafka publication",
+    buckets=PERF_BUCKETS,
+)
+
+journal_ack_latency = Histogram(
+    "market_data_journal_ack_seconds",
+    "Duration of durable tick acknowledgment",
+    buckets=PERF_BUCKETS,
+)
+
+producer_cycle_latency = Histogram(
+    "market_data_producer_cycle_seconds",
+    "Producer iteration duration excluding configured wait",
+    buckets=PERF_BUCKETS,
+)
+
+producer_wait_latency = Histogram(
+    "market_data_producer_wait_seconds",
+    "Actual producer wait duration",
+    buckets=PERF_BUCKETS,
+)
 interval = float(os.getenv("TICK_INTERVAL_SECONDS", "1"))
 symbols = tuple(os.getenv("MARKET_SYMBOLS", "FAKE,FAKE2,FAKE3").split(","))
 if interval <= 0 or interval * len(symbols) >= 10 or not symbols or len(set(symbols)) != len(symbols) or any(
@@ -53,52 +88,113 @@ def close_producer(producer, timeout):
 
 def publish_loop():
     global worker_failure
+
     producer = None
     journal = None
     index = 0
+
     try:
         journal = open_journal()
+
         while not stop.is_set():
             started = time.monotonic()
-            # Persist before publication; storage errors stop the worker rather
-            # than advancing sequence numbers or generating a replacement event.
-            tick = journal.prepare(symbols[index % len(symbols)], time.time(), (random() - 0.5) * 0.5)
+
+            # Persist the exact tick before attempting publication.
+            prepare_started = time.monotonic()
+            try:
+                tick = journal.prepare(
+                    symbols[index % len(symbols)],
+                    time.time(),
+                    (random() - 0.5) * 0.5,
+                )
+            finally:
+                journal_prepare_latency.observe(
+                    time.monotonic() - prepare_started
+                )
+
             try:
                 if producer is None:
                     producer = KafkaProducer(
-                        bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"),
-                        security_protocol=os.getenv("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT"),
-                        value_serializer=lambda value: json.dumps(value, allow_nan=False).encode(),
+                        bootstrap_servers=os.getenv(
+                            "KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"
+                        ),
+                        security_protocol=os.getenv(
+                            "KAFKA_SECURITY_PROTOCOL", "PLAINTEXT"
+                        ),
+                        value_serializer=lambda value: json.dumps(
+                            value, allow_nan=False
+                        ).encode(),
                         key_serializer=lambda value: value.encode(),
-                        acks="all", max_block_ms=3000, request_timeout_ms=3000,
+                        acks="all",
+                        max_block_ms=3000,
+                        request_timeout_ms=3000,
                         max_in_flight_requests_per_connection=1,
                     )
-                publish_tick_with_trace(
-                    producer,
-                    os.getenv("KAFKA_TICKS_TOPIC", "ticks-v2"),
-                    tick,
-                )
+
+                kafka_started = time.monotonic()
+                try:
+                    publish_tick_with_trace(
+                        producer,
+                        os.getenv("KAFKA_TICKS_TOPIC", "ticks-v2"),
+                        tick,
+                    )
+                finally:
+                    kafka_publish_latency.observe(
+                        time.monotonic() - kafka_started
+                    )
+
             except Exception:
                 errors.inc()
-                log.exception("Kafka publication failed; exact pending tick will be retried")
+                log.exception(
+                    "Kafka publication failed; exact pending tick "
+                    "will be retried"
+                )
+
                 if producer is not None:
                     close_producer(producer, timeout=0)
                     producer = None
+
             else:
-                journal.acknowledge(tick)
+                ack_started = time.monotonic()
+                try:
+                    journal.acknowledge(tick)
+                finally:
+                    journal_ack_latency.observe(
+                        time.monotonic() - ack_started
+                    )
+
                 with lock:
                     latest[tick["symbol"]] = tick
                     last_published[tick["symbol"]] = time.monotonic()
-                index = (symbols.index(tick["symbol"]) + 1) % len(symbols)
+
+                index = (
+                    symbols.index(tick["symbol"]) + 1
+                ) % len(symbols)
+
                 published.inc()
                 latency.observe(time.monotonic() - started)
+
+            finally:
+                producer_cycle_latency.observe(
+                    time.monotonic() - started
+                )
+
+            wait_started = time.monotonic()
             stop.wait(interval)
+            producer_wait_latency.observe(
+                time.monotonic() - wait_started
+            )
+
     except Exception as error:
         worker_failure = str(error)
-        log.exception("Producer worker stopped; durable state requires attention")
+        log.exception(
+            "Producer worker stopped; durable state requires attention"
+        )
+
     finally:
         if producer is not None:
             close_producer(producer, timeout=2)
+
         if journal is not None:
             journal.close()
 
