@@ -5,8 +5,10 @@
 Show how the trading data lab **detects, contains, and recovers from a Kafka
 dependency failure**, with evidence rather than assumptions. This is not a
 high-availability Kafka cluster: Compose runs one broker and one ZooKeeper.
-The drill **intentionally restores the broker** after a pause. It tests client
-reconnection and data integrity; it does not prove broker auto-failover.
+By default the drill **crashes the broker** (`SIGKILL`, no clean shutdown)
+and cold-starts it; `FAULT=pause` keeps the earlier `SIGSTOP`/`SIGCONT`
+variant. It tests client reconnection and data integrity; it does not prove
+broker auto-failover.
 
 ## Safety and prerequisites
 
@@ -27,22 +29,50 @@ Set `PROMETHEUS_PORT` consistently with the running stack (9090 otherwise).
 ## Run the end-to-end drill
 
 ```bash
-SRE_DRILL_ACK=local-lab PROMETHEUS_PORT=9091 make sre-kafka-drill
+SRE_DRILL_ACK=local-lab PROMETHEUS_PORT=9091 make sre-kafka-drill            # broker crash
+SRE_DRILL_ACK=local-lab PROMETHEUS_PORT=9091 make sre-kafka-drill FAULT=pause
 ```
 
 The runner performs the following gates in order:
 
-1. Verify a healthy live pipeline before fault injection.
-2. Run the **existing** `failure-suite.py broker` scenario. It pauses Kafka,
-   waits for a degraded readiness response **and** a firing alert, restores the
-   broker, then requires clear alerts and three advancing, fresh samples.
+1. Verify a healthy live pipeline, then snapshot the strategy's integrity
+   state (`/integrity`: totals, offsets and last sequence per stream).
+2. Run `failure-suite.py broker-crash` (or `broker`). It kills or pauses
+   Kafka, waits for a degraded readiness response **and** a firing alert,
+   restores the broker, then requires clear alerts and three advancing,
+   fresh samples.
 3. Verify the live pipeline again.
-4. Run the existing persistence verification (Kafka record, consumer offsets,
+4. Wait for consumer lag to drain, snapshot integrity again and compare
+   (see below).
+5. Run the existing persistence verification (Kafka record, consumer offsets,
    Grafana dashboard, and Prometheus history).
 
-A failing gate stops the run. The fault suite attempts broker restoration in
-a `finally` block, but an interrupted shell or host crash may still require
-`docker compose unpause kafka`. **Check broker state after an interrupted drill.**
+A failing gate stops the run.
+
+### Integrity across the fault
+
+Between the two snapshots the drill requires:
+
+| Check | Meaning |
+|-------|---------|
+| `each_sequence_accepted_once` | Δaccepted equals the summed per-stream sequence advance: every source sequence was accepted, none twice. Redelivered ticks were therefore rejected as duplicates and could not BUY twice |
+| `no_new_gaps`, `no_new_out_of_order`, `no_new_quarantine` | The fault did not break ordering or poison any event |
+| `sequences_never_regress` | No stream moved backwards |
+| `no_buy_on_stale_ticks` | Δtrades ≤ Δaccepted − Δstale; ticks that aged during the outage are accepted with signals suppressed |
+| `no_blocked_symbols` | No symbol needs manual sequence recovery afterwards |
+
+Suppressed redeliveries are reported as `duplicates_suppressed`.
+
+### Restoration safety
+
+Restoration has two layers. The fault suite restores the broker in a
+`finally` block, and before injecting it arms a **detached dead-man watchdog**
+in its own session that unpauses and starts the service after
+`FAULT_WATCHDOG_SECONDS` (default 300) unless the run cancels it. The watchdog
+survives the drill being killed, including `kill -9`; if the in-process
+restore fails it is left armed and its state is recorded as
+`watchdog_left_armed`. Only a host crash still needs a manual
+`docker compose start kafka`.
 
 ## Artifacts and interpretation
 
@@ -72,10 +102,6 @@ failures using `docker compose logs kafka market-data strategy-engine`,
 
 ## Next steps
 
-- Add an automatic, crash-safe fault restoration supervisor external to the
-  experiment and measure recovery after a real broker process restart.
-- Prove source-sequence continuity and zero unintended BUY effects **across**
-  broker failure with explicit before/after identity comparisons.
 - Test DNS errors, network partitions and prolonged broker unavailability.
 - Add OpenTelemetry traces correlating API requests with downstream work.
 - Introduce multi-broker Kafka and replication only after this single-broker
