@@ -32,8 +32,8 @@ if (symbols.Length != symbols.Distinct().Count() || symbols.Any(s => !System.Tex
     throw new InvalidDataException("Use distinct FAKE simulation symbols");
 var directory = Environment.GetEnvironmentVariable("STRATEGY_STATE_DIR") ?? "/data";
 using var store = new StateStore(directory, symbols);
-var topic = Environment.GetEnvironmentVariable("KAFKA_TICKS_TOPIC") ?? "ticks-v1";
-var group = Environment.GetEnvironmentVariable("KAFKA_CONSUMER_GROUP") ?? "strategy-engine-v1";
+var topic = Environment.GetEnvironmentVariable("KAFKA_TICKS_TOPIC") ?? "ticks-v2";
+var group = Environment.GetEnvironmentVariable("KAFKA_CONSUMER_GROUP") ?? "strategy-engine-v2";
 var tickCounter = Metrics.CreateCounter("strategy_ticks_total", "Durably accepted unique ticks");
 var tradeCounter = Metrics.CreateCounter("strategy_trades_total", "Durably recorded simulated BUY signals");
 var errorCounter = Metrics.CreateCounter("strategy_errors_total", "Durably quarantined input records");

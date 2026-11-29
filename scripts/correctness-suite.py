@@ -1,7 +1,7 @@
 """Isolated Kafka lab: duplicate/gap handling and crash after checkpoint before commit.
 
 Uses a unique topic, consumer group, state volume and one-off strategy container.
-Does not inject into the normal ticks-v1 pipeline or remove its volumes.
+Does not inject into the normal ticks-v2 pipeline or remove its volumes.
 """
 import json
 import argparse

@@ -25,7 +25,7 @@ REQUIRED_COUNTERS = {
 # Missing optional metrics are reported, never interpreted as zero.
 OPTIONAL_COUNTERS = {
     "strategy_stale": "strategy_stale_ticks_total",
-    "strategy_duplicates": "strategy_duplicate_ticks_total",
+    "strategy_duplicates": "strategy_duplicates_total",
     "strategy_gaps": "strategy_sequence_gaps_total",
 }
 
@@ -549,7 +549,7 @@ def main():
     )
     parser.add_argument(
         "--topic",
-        default="ticks-v1",
+        default="ticks-v2",
     )
     parser.add_argument(
         "--output-dir",

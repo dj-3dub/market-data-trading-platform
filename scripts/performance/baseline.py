@@ -26,7 +26,7 @@ QUERIES = {
     "processing_p95_ms":
         "1000 * histogram_quantile(0.95, sum by (le) (rate(strategy_processing_time_seconds_bucket[5m])))",
     "kafka_consumer_lag":
-        'sum(kafka_consumergroup_lag{topic="ticks-v1"})',
+        'sum(kafka_consumergroup_lag{topic="ticks-v2"})',
     "strategy_errors_per_second":
         "sum(rate(strategy_errors_total[5m]))",
 }

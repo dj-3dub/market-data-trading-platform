@@ -135,7 +135,7 @@
       },
       "targets": [
         {
-          "expr": "sum(kafka_consumergroup_lag{consumergroup=\"strategy-engine-v1\"})",
+          "expr": "sum(kafka_consumergroup_lag{consumergroup=\"strategy-engine-v2\"})",
           "legendFormat": "{{consumer_group}}",
           "refId": "A"
         }

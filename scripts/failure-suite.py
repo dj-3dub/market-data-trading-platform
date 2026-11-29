@@ -97,16 +97,16 @@ def run(scenario):
             if report["upstream_timeout_seconds"] > 5:
                 raise RuntimeError("Upstream timeout exceeded the five-second request bound")
             eventually(lambda: any(float(row["value"][1]) > 0 for row in query(
-                'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v1"})')), 30)
+                'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})')), 30)
             report["observed_lag_at_detection"] = float(query(
-                'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v1"})')[0]["value"][1])
+                'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})')[0]["value"][1])
         compose(restore_action, service)
         changed = False
         started = time.monotonic()
         eventually(lambda: request(API + "/ready")[0] == 200 and not query(alert), 120)
         if scenario == "consumer":
             eventually(lambda: any(float(row["value"][1]) <= 10 for row in query(
-                'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v1"})')), 30)
+                'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})')), 30)
         # Require advancing source timestamps, not just a healthy HTTP process.
         _, state = request(API + "/strategy")
         previous = state["timestamp"]
@@ -138,7 +138,7 @@ def run(scenario):
 
 def malformed_tick():
     report = new_report(ROOT, "malformed-tick", {
-        "injection": "publish-invalid-payloads", "topic": "ticks-v1",
+        "injection": "publish-invalid-payloads", "topic": "ticks-v2",
         "payloads": ["not-json", "null"], "expected_new_errors": 2,
         "baseline_timeout_seconds": 120, "detection_timeout_seconds": 30,
         "poll_interval_seconds": 2,
@@ -150,7 +150,7 @@ def malformed_tick():
         _, state = request(API + "/strategy")
         before_timestamp = state["timestamp"]
         subprocess.run(["docker", "compose", "exec", "-T", "kafka", "kafka-console-producer",
-                        "--bootstrap-server", "kafka:9092", "--topic", "ticks-v1"],
+                        "--bootstrap-server", "kafka:9092", "--topic", "ticks-v2"],
                        input="not-json\nnull\n", text=True, cwd=ROOT, check=True, timeout=30)
         eventually(lambda: float(query("sum(strategy_errors_total)")[0]["value"][1]) >= before_errors + 2, 30)
         eventually(lambda: request(API + "/strategy")[1]["timestamp"] > before_timestamp, 30)

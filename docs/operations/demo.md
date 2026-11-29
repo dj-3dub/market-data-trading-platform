@@ -41,7 +41,7 @@ Nginx, so it also works through SSH forwarding. Published ports are loopback-onl
 
 1. Market data publishes one tick per second across `FAKE`, `FAKE2`, and `FAKE3` in round-robin order and waits for Kafka
    acknowledgement. It retries connection and publication failures.
-2. Strategy consumes `ticks-v1` as `strategy-engine-v1`, measures generation-
+2. Strategy consumes `ticks-v2` as `strategy-engine-v2`, measures generation-
    to-processing latency, and emits a simulated BUY signal when the price rises
    more than 0.1% relative to the previous tick; otherwise it reports HOLD.
 3. `/price` returns the latest acknowledged market tick. `/strategy` returns

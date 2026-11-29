@@ -16,7 +16,7 @@ groups:
         annotations:
           summary: Strategy has not processed fresh market data
       - alert: KafkaConsumerBacklog
-        expr: sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v1"}) > 10
+        expr: sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"}) > 10
         for: 15s
         labels:
           severity: warning
