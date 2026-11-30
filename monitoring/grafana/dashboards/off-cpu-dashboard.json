@@ -1,160 +1,507 @@
 {
-  "annotations": {
-    "list": []
+  "uid": "wacker-watch",
+  "title": "Wacker-Watch Off-CPU Duration",
+  "description": "eBPF sched_switch off-CPU intervals over 50 µs, counted by duration band.",
+  "tags": [
+    "ebpf",
+    "kernel",
+    "wacker-watch"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "10s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
   },
   "editable": true,
-  "gnetId": null,
-  "graphTooltip": 0,
-  "id": null,
-  "links": [],
+  "templating": {
+    "list": [
+      {
+        "name": "process",
+        "label": "Thread",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(wacker_watch_off_cpu_duration_ns_count, process_name)",
+          "refId": "process"
+        },
+        "definition": "label_values(wacker_watch_off_cpu_duration_ns_count, process_name)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "selected": true,
+          "text": "md-producer",
+          "value": "md-producer"
+        }
+      }
+    ]
+  },
   "panels": [
     {
+      "id": 1,
+      "type": "text",
+      "title": "",
       "gridPos": {
-        "h": 8,
+        "h": 6,
         "w": 24,
         "x": 0,
         "y": 0
       },
-      "id": 1,
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.50, sum(rate(wacker_watch_off_cpu_duration_ns_bucket[5m])) by (le, process_name))",
-          "legendFormat": "p50 - {{process_name}}",
-          "refId": "A"
-        },
-        {
-          "expr": "histogram_quantile(0.95, sum(rate(wacker_watch_off_cpu_duration_ns_bucket[5m])) by (le, process_name))",
-          "legendFormat": "p95 - {{process_name}}",
-          "refId": "B"
-        },
-        {
-          "expr": "histogram_quantile(0.99, sum(rate(wacker_watch_off_cpu_duration_ns_bucket[5m])) by (le, process_name))",
-          "legendFormat": "p99 - {{process_name}}",
-          "refId": "C"
-        }
-      ],
-      "title": "Off-CPU percentiles (>50 us, ns)",
-      "type": "timeseries",
+      "options": {
+        "mode": "markdown",
+        "content": "**How to read this dashboard.** Wacker-Watch records every interval over 50 µs that a thread spends off the CPU: sleeping, blocked on I/O, waiting in the run queue or throttled. Percentiles of that mix mostly measure sleep, so the panels count intervals **by duration band** instead.\n\n| Band | Usually means | Rises under |\n|---|---|---|\n| **1–10 ms** | Waiting for a turn on the CPU | Run-queue contention (another workload on the same CPU) |\n| **> 50 ms** | Long sleeps, or a cgroup parked until its next quota period | CPU-limit throttling, when the thread's normal sleep is shorter than 50 ms |\n\nThread names are kernel `comm` values; the market-data producer is `md-producer`. Evidence: [CPU pressure experiment](https://github.com/dj-3dub/market-data-trading-platform/blob/main/docs/performance/cpu-experiment.md)."
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Agent events / s",
+      "description": "All off-CPU events the agent recorded. A busy host produces thousands per second; zero while the target is up means the probe stopped observing (alert WackerWatchSilent).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 6
+      },
       "fieldConfig": {
         "defaults": {
-          "unit": "ns",
+          "unit": "ops",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(wacker_watch_off_cpu_duration_ns_count[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Lost events (1 h)",
+      "description": "Events dropped because the perf ring buffer was full. Raise WACKER_PERF_BUFFER_PAGES if this grows.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(wacker_watch_lost_events_total[1h])) or vector(0)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "$process: 1–10 ms waits / s",
+      "description": "Off-CPU intervals of 1–10 ms for the selected thread: where run-queue waits land. Compare with this thread's own normal level; the CPU experiment saw +25% under contention.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"1e+07\"}[5m])) - sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"1e+06\"}[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "$process: > 50 ms intervals / s",
+      "description": "Off-CPU intervals over 50 ms for the selected thread. For a thread that normally sleeps less than 50 ms (md-producer at 48 ticks/s), these indicate CPU-limit throttling. At 1 tick/s every sleep lands here.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"+Inf\"}[5m])) - sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"5e+07\"}[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "$process: off-CPU intervals by duration band",
+      "description": "Rate of off-CPU intervals in each duration band for the selected thread. A shift between bands matters more than any single value: contention moves time from < 1 ms into 1–10 ms; throttling adds intervals over 50 ms.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
           "min": 0,
           "custom": {
-            "drawStyle": "line",
             "lineWidth": 2,
-            "fillOpacity": 0,
-            "showPoints": "never",
-            "spanNulls": true,
-            "pointSize": 5,
-            "axisSoftMin": 0
+            "fillOpacity": 8,
+            "showPoints": "never"
           }
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
+          "displayMode": "table",
+          "placement": "right",
           "calcs": [
-            "lastNotNull",
-            "max"
-          ],
-          "showLegend": true
+            "mean",
+            "lastNotNull"
+          ]
         },
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
         }
       },
-      "description": "Off-CPU intervals greater than 50 us, grouped by thread comm. Includes intentional sleep, I/O blocking and runnable wait; does not identify scheduler contention."
-    },
-    {
-      "gridPos": {
-        "h": 6,
-        "w": 12,
-        "x": 0,
-        "y": 8
-      },
-      "id": 2,
       "targets": [
         {
-          "expr": "topk(10, histogram_quantile(0.99, sum(rate(wacker_watch_off_cpu_duration_ns_bucket[5m])) by (le, process_name)))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"1e+06\"}[5m]))",
+          "legendFormat": "< 1 ms  (brief blocks)",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"1e+07\"}[5m])) - sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"1e+06\"}[5m]))",
+          "legendFormat": "1–10 ms  (run-queue waits)",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"5e+07\"}[5m])) - sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"1e+07\"}[5m]))",
+          "legendFormat": "10–50 ms  (short sleeps)",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"+Inf\"}[5m])) - sum(rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\",le=\"5e+07\"}[5m]))",
+          "legendFormat": "> 50 ms  (long sleeps, throttling)",
+          "refId": "D"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Top threads by 1–10 ms off-CPU waits",
+      "description": "The eight thread names with the most 1–10 ms off-CPU intervals per second across the host: the threads most likely to be queuing for CPU.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "topk(8, sum by (process_name)(rate(wacker_watch_off_cpu_duration_ns_bucket{le=\"1e+07\"}[5m])) - sum by (process_name)(rate(wacker_watch_off_cpu_duration_ns_bucket{le=\"1e+06\"}[5m])))",
           "legendFormat": "{{process_name}}",
           "refId": "A"
         }
-      ],
-      "title": "Top thread names by p99 off-CPU duration (ns)",
-      "type": "table",
+      ]
+    },
+    {
+      "id": 8,
+      "type": "heatmap",
+      "title": "$process: off-CPU distribution",
+      "description": "Distribution of the selected thread's off-CPU intervals by bucket. The top row (over 50 ms) is mostly ordinary sleep.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Off-CPU intervals greater than 50 us, grouped by thread comm. Includes intentional sleep, I/O blocking and runnable wait; does not identify scheduler contention."
-    },
-    {
       "gridPos": {
-        "h": 6,
+        "h": 9,
         "w": 12,
         "x": 12,
-        "y": 8
+        "y": 19
       },
-      "id": 3,
+      "options": {
+        "calculate": false,
+        "cellGap": 1,
+        "yAxis": {
+          "unit": "ns",
+          "axisPlacement": "left"
+        },
+        "color": {
+          "mode": "scheme",
+          "scheme": "Oranges",
+          "steps": 64,
+          "exponent": 0.5,
+          "fill": "dark-orange",
+          "reverse": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "yHistogram": true
+        },
+        "legend": {
+          "show": true
+        },
+        "rowsFrame": {
+          "layout": "auto"
+        },
+        "showValue": "never"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            }
+          }
+        },
+        "overrides": []
+      },
       "targets": [
         {
-          "expr": "sum(rate(wacker_watch_off_cpu_duration_ns_bucket[5m])) by (le)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (le) (rate(wacker_watch_off_cpu_duration_ns_bucket{process_name=~\"$process\"}[5m]))",
+          "format": "heatmap",
+          "legendFormat": "{{le}}",
           "refId": "A"
         }
-      ],
-      "title": "Off-CPU distribution (>50 us)",
-      "type": "heatmap",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Off-CPU intervals greater than 50 us, grouped by thread comm. Includes intentional sleep, I/O blocking and runnable wait; does not identify scheduler contention."
-    },
-    {
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 14
-      },
-      "id": 4,
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.99, sum(rate(wacker_watch_off_cpu_duration_ns_bucket[5m])) by (le))",
-          "refId": "A"
-        }
-      ],
-      "title": "Overall p99 off-CPU duration (ns)",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Off-CPU intervals greater than 50 us, grouped by thread comm. Includes intentional sleep, I/O blocking and runnable wait; does not identify scheduler contention."
+      ]
     }
-  ],
-  "refresh": "10s",
-  "schemaVersion": 39,
-  "style": "dark",
-  "tags": [
-    "wacker-watch",
-    "ebpf",
-    "observability"
-  ],
-  "time": {
-    "from": "now-1h",
-    "to": "now"
-  },
-  "timepicker": {},
-  "title": "Wacker-Watch Off-CPU Duration",
-  "uid": "wacker-watch",
-  "version": 1,
-  "description": "Off-CPU intervals greater than 50 us, grouped by thread comm. Includes intentional sleep, I/O blocking and runnable wait; does not identify scheduler contention."
+  ]
 }

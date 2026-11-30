@@ -70,6 +70,13 @@ timing.
   </tr>
 </table>
 
+**Kernel signal (Wacker-Watch eBPF)**: off-CPU intervals counted by duration
+band for a selectable thread, agent health, and the threads waiting most for
+CPU. The bands are what separated run-queue contention from CPU throttling in
+the [CPU experiment](docs/performance/cpu-experiment.md).
+
+![Wacker-Watch off-CPU dashboard](docs/images/dashboard-off-cpu.png)
+
 <details>
 <summary><b>Web frontend</b>: live published tick and processed strategy state</summary>
 <br>

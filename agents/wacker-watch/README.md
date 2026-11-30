@@ -30,7 +30,7 @@ bpf/wacker_watch.bpf.c   ← measures off-CPU duration, emits events over thresh
 cmd/wacker_watch.py     ← BCC userland: decodes events, records histogram
         │
         ▼
-Prometheus  ──►  Grafana : wacker_watch_off_cpu_duration_ns (p50/p95/p99 by thread command name)
+Prometheus  ──►  Grafana : wacker_watch_off_cpu_duration_ns (intervals by duration band per thread)
 ```
 
 1. A `sched_switch` tracepoint records the timestamp when a task goes off-CPU.
@@ -89,6 +89,17 @@ minutes (about 2,900 to 18 events/s). If the alert fires:
    `rate(wacker_watch_lost_events_total[5m])`.
 2. Confirm the running image includes the LRU map (`make agent-up` rebuilds it).
 3. Restart the agent; a recovering event rate confirms a stalled probe.
+
+### Dashboard
+
+The Grafana dashboard (`uid wacker-watch`) counts intervals **by duration
+band** for a selectable thread rather than plotting percentiles. Most
+intervals over 50 µs are ordinary sleeps, many longer than the 50 ms top
+bucket, so a p99 usually falls in `+Inf` and Grafana can only report the
+bucket bound (50,000,000 ns). The bands that separate causes are 1–10 ms
+(run-queue waits) and over 50 ms (throttling, for threads that normally sleep
+less than 50 ms); see the
+[CPU pressure experiment](../../docs/performance/cpu-experiment.md).
 
 The metric was renamed from `wacker_watch_sched_jitter_ns` to
 `wacker_watch_off_cpu_duration_ns`. Historical series are retained in Prometheus,
