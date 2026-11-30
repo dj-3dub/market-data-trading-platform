@@ -36,6 +36,7 @@ DASHBOARDS = [
     ("dashboard-latency.png", "trading-platform-latency", 1620, "now-30m"),
     ("dashboard-trading-overview.png", "trading-overview", 1060, "now-30m"),
     ("dashboard-reliability.png", "reliability", 690, "now-6h"),
+    ("dashboard-off-cpu.png", "wacker-watch", 1150, "now-1h"),
 ]
 WIDTH = 1600
 GIF_WIDTH = 960
