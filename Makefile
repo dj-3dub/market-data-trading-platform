@@ -53,7 +53,7 @@ TEMPO_CONFIG := monitoring/tempo/tempo.yaml
 	test-unit test-rules test-failures reliability-check \
 	incident test-persistence acceptance \
 	test-replay test-correctness priority2-acceptance \
-	baseline cpu-experiment
+	baseline cpu-experiment readme-media
 
 # ==========================================================
 # HELP
@@ -109,6 +109,8 @@ help:
 	@echo "                    (BASELINE_DURATION=300 seconds)"
 	@echo "  make cpu-experiment Producer latency vs off-CPU under CPU pressure"
 	@echo "                    (CPU_MODE=quota|contention, CPU_LIMIT=0.1)"
+	@echo "  make readme-media Regenerate README screenshots and incident GIF"
+	@echo "                    (pauses the strategy engine for about a minute)"
 	@echo ""
 	@echo "WACKER-WATCH eBPF"
 	@echo "  make agent-deps   Install eBPF dependencies"
@@ -509,3 +511,24 @@ CPU_PHASE ?= 180
 cpu-experiment:
 	python3 scripts/performance/cpu_contention.py \
 		--mode $(CPU_MODE) --cpus $(CPU_LIMIT) --phase $(CPU_PHASE)
+
+# ==========================================================
+# README MEDIA
+# ==========================================================
+
+# Headless Chromium in a container on the host network: Grafana loads plugins
+# from absolute URLs built from its root URL (http://localhost:3000).
+README_MEDIA_IMAGE ?= mcr.microsoft.com/playwright/python:v1.49.1-noble
+README_MEDIA_RUN = docker run --rm --network host --user "$$(id -u):$$(id -g)" \
+	-e HOME=/tmp -e GRAFANA_ADMIN_PASSWORD -e README_MEDIA_DIR=/out \
+	-v "$(CURDIR)/scripts/docs:/app:ro" -v "$(CURDIR)/docs/images:/out" \
+	$(README_MEDIA_IMAGE) sh -c "pip install -q --user --no-warn-script-location \
+	--disable-pip-version-check playwright==1.49.1 pillow==11.0.0 && \
+	python -u /app/readme_media.py
+
+readme-media:
+	mkdir -p docs/images
+	set -a; . ./.env; set +a; $(README_MEDIA_RUN) screenshots"
+	set -a; . ./.env; set +a; \
+	$(README_MEDIA_RUN) timelapse --frames 30 --interval 6" & \
+	sleep 60; python3 scripts/failure-suite.py consumer; wait
