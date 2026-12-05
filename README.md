@@ -147,7 +147,7 @@ Every exercise restores what it changes and writes JSON evidence under
 |---------|--------------|
 | `make incident` | Pause the strategy engine; verify readiness 503, firing alert, lag, then recovery |
 | `make test-failures` | Consumer, producer, broker pause and crash, restart, malformed-message and scrape-loss faults |
-| `SRE_DRILL_ACK=local-lab make sre-kafka-drill` | `SIGKILL` the broker, cold-start it, prove integrity across the fault (`FAULT=pause` for SIGSTOP, `FAULT=partition` to cut clients off from a running broker) |
+| `SRE_DRILL_ACK=local-lab make sre-kafka-drill` | `SIGKILL` the broker, cold-start it, prove integrity across the fault (`FAULT=pause` for SIGSTOP, `FAULT=partition` to cut clients off from a running broker, `FAULT=dns` for a client DNS outage) |
 | `make priority2-acceptance` | Deterministic replay plus isolated checkpoint-crash experiments |
 | `make baseline` | Scrape-aware 300 s latency baseline from Prometheus |
 | `make cpu-experiment` | CPU contention or CPU-limit phases against app and kernel signals (`CPU_MODE`, `CPU_LIMIT`) |

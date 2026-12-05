@@ -89,3 +89,7 @@ def test_fault_option_selects_failure_suite_scenario(fault, scenario):
 
 def test_partition_fault_maps_to_broker_partition_scenario():
     assert drill.FAULTS["partition"] == "broker-partition"
+
+
+def test_dns_fault_maps_to_broker_dns_scenario():
+    assert drill.FAULTS["dns"] == "broker-dns"
