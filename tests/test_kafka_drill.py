@@ -85,3 +85,7 @@ def test_drill_refuses_without_acknowledgement(monkeypatch):
 @pytest.mark.parametrize("fault,scenario", [("crash", "broker-crash"), ("pause", "broker")])
 def test_fault_option_selects_failure_suite_scenario(fault, scenario):
     assert drill.FAULTS[fault] == scenario
+
+
+def test_partition_fault_maps_to_broker_partition_scenario():
+    assert drill.FAULTS["partition"] == "broker-partition"

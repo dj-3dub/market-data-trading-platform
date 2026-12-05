@@ -436,7 +436,8 @@ test-correctness:
 
 .PHONY: sre-kafka-drill
 
-# Destructive to the local lab: crashes the broker. FAULT=pause for SIGSTOP.
+# Destructive to the local lab: crashes the broker. FAULT=pause for SIGSTOP,
+# FAULT=partition to cut clients off from a running broker.
 FAULT ?= crash
 
 sre-kafka-drill:
