@@ -387,6 +387,11 @@ test-rules:
 		$(PROM_IMAGE) \
 		test rules slo.test.yml alerts.test.yml
 
+	@echo "Testing off-CPU dashboard queries..."
+	@fixture=$$(python3 scripts/test-off-cpu-dashboard.py) && \
+		printf '%s\n' "$$fixture" | docker run --rm -i \
+			--entrypoint promtool $(PROM_IMAGE) test rules /dev/stdin
+
 test-failures:
 	@echo "Running failure injection suite..."
 	python3 scripts/failure-suite.py all

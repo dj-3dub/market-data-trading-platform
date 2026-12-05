@@ -152,7 +152,7 @@ Every exercise restores what it changes and writes JSON evidence under
 | `make baseline` | Scrape-aware 300 s latency baseline from Prometheus |
 | `make cpu-experiment` | CPU contention or CPU-limit phases against app and kernel signals (`CPU_MODE`, `CPU_LIMIT`) |
 | `make test-tracing` | Validate live distributed traces across the Kafka hop |
-| `make test-unit` · `make test-rules` | Python and .NET unit tests; promtool rule tests |
+| `make test-unit` · `make test-rules` | Python and .NET unit tests; promtool tests for rules and off-CPU dashboard queries |
 
 ## Kernel signal: Wacker-Watch
 
