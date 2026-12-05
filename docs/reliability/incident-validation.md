@@ -7,10 +7,10 @@ failure injection, Prometheus alerting, and recovery verification.
 
 | Scenario | Checks | Result |
 |---|---|---|
-| Sequence-gap detection and replay | 11/11 | PASS |
-| Stale-feed detection and recovery | 10/10 | PASS |
+| Sequence-gap detection and replay | 11/11 | PASS (December 5, 2026) |
+| Stale-feed detection and recovery | 10/10 | PASS (November 1, 2026) |
 
-These results were obtained during local testing on November 1, 2026.
+These results come from local test runs on the dates shown.
 They are not continuous availability guarantees.
 
 ## Prerequisites
@@ -33,8 +33,10 @@ Run the following validation commands from another terminal.
       --prometheus http://127.0.0.1:9090 \
       --timeout 90
 
-The test verifies that a missing sequence number triggers
-an alert and that replay resolves the gap.
+The test drops one sequence number, verifies that the receiver
+detects the gap for that sender session and that the critical
+`MarketDataUnresolvedGap` alert fires, replays the sequence, and
+verifies that the gap and the alert both resolve.
 
 ## Scenario 2: Stale-feed recovery
 
@@ -60,15 +62,28 @@ session correlation, and observed detection and recovery timing.
 
 Observed timing includes monitoring and validation polling delays.
 
-## Known limitation: Test isolation
+## Test isolation
 
-Gap-replay requires a clean baseline with no unresolved sequence gaps.
+Gap-replay runs alongside other feed sessions without interfering
+with them:
 
-Previous experiments can leave unresolved gaps in the receiver's
-in-memory state. This can cause a precondition failure even when
-the validator itself is working correctly.
+- **Session-scoped gap checks.** Detection and recovery are checked
+  on `feed_session_unresolved_gaps` for the run's own sender session,
+  so gaps left by other sessions cannot fail the run.
+- **Alert checks only when attributable.** `MarketDataUnresolvedGap`
+  fires on the receiver-wide gap count. The validator asserts that it
+  fires and resolves only when the baseline is clean (no unresolved
+  gaps, alert inactive). Otherwise it skips those two checks, runs
+  the remaining nine, and records `alert_verification.status:
+  skipped` with the sessions holding gaps under
+  `global_gap_baseline.sessions_with_gaps`.
+- **Cleanup on failure.** A run that fails after injecting its drop
+  replays the dropped sequence before exiting, recorded under
+  `cleanup` in the report, so it leaves no unresolved gap behind.
 
-Automated test isolation is planned.
+A skipped alert check is not a full pass. To get one, replay or
+resolve the listed sessions, or restart the receiver (its state is
+in memory), then run again.
 
 ## Operational runbooks
 
