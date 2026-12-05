@@ -100,6 +100,271 @@ def wait_until(predicate, timeout):
     return False
 
 
+def prom_vector(base, query):
+    """Return an instant-query vector as (labels, value) pairs."""
+    url = base.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode(
+        {"query": query}
+    )
+    payload = get_json(url)
+    if payload.get("status") != "success":
+        raise RuntimeError(f"Prometheus query failed: {payload}")
+    return [
+        (item["metric"], float(item["value"][1]))
+        for item in payload["data"]["result"]
+    ]
+
+
+def sessions_with_gaps(base):
+    """List feed sessions that currently hold unresolved gaps."""
+    return [
+        {
+            "session_id": labels.get("session_id"),
+            "symbol": labels.get("symbol"),
+            "unresolved_gaps": value,
+        }
+        for labels, value in prom_vector(
+            base,
+            'feed_session_unresolved_gaps{job="market-data-network"} > 0',
+        )
+    ]
+
+
+def gap_alert_state(base):
+    return alert_states(base).get("MarketDataUnresolvedGap", {}).get("state")
+
+
+def gap_baseline(base, initial):
+    """Decide whether the global gap alert can be attributed to this run.
+
+    The alert fires on the receiver-wide unresolved gap count. Only when
+    that count is zero and the alert is inactive before the run does a
+    firing alert prove that this run's gap triggered it.
+    """
+    unresolved = initial["metrics"]["feed_unresolved_gaps"]
+    state = initial["alerts"]["MarketDataUnresolvedGap"]["state"]
+    baseline = {
+        "unresolved_gaps": unresolved,
+        "alert_state": state,
+        "clean": unresolved == 0 and state == "inactive",
+    }
+    if not baseline["clean"]:
+        baseline["sessions_with_gaps"] = sessions_with_gaps(base)
+    return baseline
+
+
+DROP_SEQUENCE = 5
+SYMBOL = "FAKE"
+
+
+def as_text(output):
+    if isinstance(output, bytes):
+        return output.decode("utf-8", errors="replace")
+    return output or ""
+
+
+def replay_command(sender, session_id):
+    return [
+        sys.executable, str(sender),
+        "--replay",
+        "--session-id", session_id,
+        "--symbol", SYMBOL,
+        "--sequence", str(DROP_SEQUENCE),
+    ]
+
+
+def run_gap_replay(args, initial, report, record):
+    """Inject one dropped sequence, verify detection, replay, verify recovery.
+
+    The run is isolated from other feed sessions: gap checks are scoped to
+    this sender's session, the global alert is asserted only when the
+    baseline is clean, and a run that fails after injecting its drop
+    replays it before exiting so it leaves no unresolved gap behind.
+    """
+    baseline = gap_baseline(args.prometheus, initial)
+    report["global_gap_baseline"] = baseline
+
+    if baseline["clean"]:
+        report["alert_verification"] = {"status": "verified"}
+    else:
+        report["alert_verification"] = {
+            "status": "skipped",
+            "reason": (
+                "MarketDataUnresolvedGap is driven by the receiver-wide gap "
+                "count, which was already non-zero; a firing alert would "
+                "not prove that this run's gap triggered it"
+            ),
+        }
+        print(
+            "SKIP gap alert checks: baseline has "
+            f"{baseline['unresolved_gaps']:g} unresolved gap(s) in "
+            f"{len(baseline['sessions_with_gaps'])} other session(s)",
+            flush=True,
+        )
+
+    sender = pathlib.Path(args.sender)
+    record("sender_exists", sender.is_file(), str(sender))
+
+    session_id = None
+    recovered = False
+
+    try:
+        cmd = [
+            sys.executable, str(sender),
+            "--continuous", "--rate", "10",
+            "--duration", "30",
+            "--drop-sequence", str(DROP_SEQUENCE),
+        ]
+
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=50
+            )
+        except subprocess.TimeoutExpired as exc:
+            # The sender may already have dropped its sequence; keep the
+            # partial output so the session can still be cleaned up.
+            proc = subprocess.CompletedProcess(
+                cmd, None, as_text(exc.stdout), as_text(exc.stderr)
+            )
+
+        report["sender"] = {
+            "command": cmd,
+            "returncode": proc.returncode,
+            "stdout": proc.stdout[-12000:],
+            "stderr": proc.stderr[-4000:],
+        }
+
+        match = re.search(r"SESSION_ID=([\w-]+)", proc.stdout)
+        if match and f"INJECTED_DROP seq={DROP_SEQUENCE}" in proc.stdout:
+            # From here on this run owns a gap and must clean it up.
+            session_id = match.group(1)
+
+        record("sender_completed", proc.returncode == 0)
+        record("sender_session_captured", match is not None)
+        record("drop_injected", session_id is not None)
+
+        gap_seen = wait_until(
+            lambda: session_gap_query(
+                args.prometheus, session_id, SYMBOL
+            ) == 1,
+            args.timeout,
+        )
+
+        report["gap_detected"] = {
+            "snapshot": snapshot(args.prometheus),
+            "session_id": session_id,
+            "session_unresolved_gaps": session_gap_query(
+                args.prometheus, session_id, SYMBOL
+            ),
+        }
+
+        record(
+            "session_gap_detected",
+            gap_seen,
+            report["gap_detected"],
+        )
+
+        if baseline["clean"]:
+            firing = wait_until(
+                lambda: gap_alert_state(args.prometheus) == "firing",
+                args.timeout,
+            )
+            record(
+                "critical_gap_alert_firing",
+                firing,
+                {"alert_state": gap_alert_state(args.prometheus)},
+            )
+
+        replay = replay_command(sender, session_id)
+
+        result = subprocess.run(
+            replay, capture_output=True, text=True, timeout=15
+        )
+
+        report["replay"] = {
+            "command": replay,
+            "returncode": result.returncode,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+        }
+
+        record(
+            "replay_sent",
+            result.returncode == 0
+            and "REPLAY_SENT" in result.stdout,
+        )
+
+        base_recoveries = initial["metrics"]["feed_gap_recoveries_total"]
+
+        recovered = wait_until(
+            lambda: (
+                session_gap_query(
+                    args.prometheus, session_id, SYMBOL
+                ) == 0
+                and (
+                    prom_query(
+                        args.prometheus,
+                        'feed_gap_recoveries_total{job="market-data-network"}',
+                    ) or 0
+                ) > (base_recoveries or 0)
+            ),
+            args.timeout,
+        )
+
+        report["recovered"] = {
+            "snapshot": snapshot(args.prometheus),
+            "session_id": session_id,
+            "session_unresolved_gaps": session_gap_query(
+                args.prometheus, session_id, SYMBOL
+            ),
+        }
+
+        record(
+            "session_gap_recovered",
+            recovered,
+            report["recovered"],
+        )
+
+        if baseline["clean"]:
+            resolved = wait_until(
+                lambda: gap_alert_state(args.prometheus) == "inactive",
+                args.timeout,
+            )
+            record(
+                "gap_alert_resolved",
+                resolved,
+                {"alert_state": gap_alert_state(args.prometheus)},
+            )
+
+    finally:
+        if session_id is not None and not recovered:
+            report["cleanup"] = cleanup_gap(sender, session_id)
+
+
+def cleanup_gap(sender, session_id):
+    """Replay this run's dropped sequence so a failed run leaves no gap."""
+    cmd = replay_command(sender, session_id)
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=15
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        outcome = {"sent": False, "error": f"{type(exc).__name__}: {exc}"}
+    else:
+        outcome = {
+            "sent": result.returncode == 0 and "REPLAY_SENT" in result.stdout,
+            "returncode": result.returncode,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+        }
+    outcome["command"] = cmd
+    print(
+        f"CLEANUP replayed seq={DROP_SEQUENCE} session_id={session_id} "
+        f"sent={outcome['sent']}",
+        flush=True,
+    )
+    return outcome
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
 
@@ -185,123 +450,7 @@ def main():
         )
 
         if args.mode == "gap-replay":
-            # Existing gaps belong to other sessions and must not
-            # prevent validation of this sender's session.
-            report["global_gap_baseline"] = {
-                "unresolved_gaps": initial["metrics"]["feed_unresolved_gaps"],
-                "alert_state": initial["alerts"]["MarketDataUnresolvedGap"]["state"],
-            }
-
-            sender = pathlib.Path(args.sender)
-            record("sender_exists", sender.is_file(), str(sender))
-
-            cmd = [
-                sys.executable, str(sender),
-                "--continuous", "--rate", "10",
-                "--duration", "30",
-                "--drop-sequence", "5",
-            ]
-
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=50
-            )
-
-            report["sender"] = {
-                "command": cmd,
-                "returncode": proc.returncode,
-                "stdout": proc.stdout[-12000:],
-                "stderr": proc.stderr[-4000:],
-            }
-
-            record("sender_completed", proc.returncode == 0)
-
-            match = re.search(r"SESSION_ID=([\w-]+)", proc.stdout)
-            record("sender_session_captured", match is not None)
-
-            session_id = match.group(1)
-            record(
-                "drop_injected",
-                "INJECTED_DROP seq=5" in proc.stdout,
-            )
-
-            gap_seen = wait_until(
-                lambda: session_gap_query(
-                    args.prometheus, session_id
-                ) == 1,
-                args.timeout,
-            )
-
-            report["gap_detected"] = {
-                "snapshot": snapshot(args.prometheus),
-                "session_id": session_id,
-                "session_unresolved_gaps": session_gap_query(
-                    args.prometheus, session_id
-                ),
-            }
-
-            record(
-                "session_gap_detected",
-                gap_seen,
-                report["gap_detected"],
-            )
-
-            replay = [
-                sys.executable, str(sender),
-                "--replay",
-                "--session-id", session_id,
-                "--symbol", "FAKE",
-                "--sequence", "5",
-            ]
-
-            result = subprocess.run(
-                replay, capture_output=True, text=True, timeout=15
-            )
-
-            report["replay"] = {
-                "command": replay,
-                "returncode": result.returncode,
-                "stdout": result.stdout,
-                "stderr": result.stderr,
-            }
-
-            record(
-                "replay_sent",
-                result.returncode == 0
-                and "REPLAY_SENT" in result.stdout,
-            )
-
-            base_recoveries = initial["metrics"][
-                "feed_gap_recoveries_total"
-            ]
-
-            recovered = wait_until(
-                lambda: (
-                    session_gap_query(
-                        args.prometheus, session_id
-                    ) == 0
-                    and (
-                        prom_query(
-                            args.prometheus,
-                            'feed_gap_recoveries_total{job="market-data-network"}',
-                        ) or 0
-                    ) > base_recoveries
-                ),
-                args.timeout,
-            )
-
-            report["recovered"] = {
-                "snapshot": snapshot(args.prometheus),
-                "session_id": session_id,
-                "session_unresolved_gaps": session_gap_query(
-                    args.prometheus, session_id
-                ),
-            }
-
-            record(
-                "session_gap_recovered",
-                recovered,
-                report["recovered"],
-            )
+            run_gap_replay(args, initial, report, record)
 
         if args.mode == "stale-recovery":
             sender = pathlib.Path(args.sender)
