@@ -166,6 +166,12 @@ def publish_loop():
                         acks="all",
                         max_block_ms=3000,
                         request_timeout_ms=3000,
+                        # max_block_ms does not bound the constructor's
+                        # bootstrap (default 30 s). Without this, a rebuild
+                        # while the broker is unreachable (for example, DNS
+                        # down) blocks the publish loop for 30 s per attempt
+                        # and delays recovery by up to that much.
+                        bootstrap_timeout_ms=3000,
                         max_in_flight_requests_per_connection=1,
                     )
 

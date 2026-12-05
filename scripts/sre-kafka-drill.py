@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 PROM = f"http://localhost:{os.getenv('PROMETHEUS_PORT', '9090')}"
-FAULTS = {"crash": "broker-crash", "pause": "broker", "partition": "broker-partition"}
+FAULTS = {"crash": "broker-crash", "pause": "broker", "partition": "broker-partition", "dns": "broker-dns"}
 DRAIN_TIMEOUT_SECONDS = 120
 TOTALS = ("accepted", "trades", "duplicates", "outOfOrder", "gaps", "quarantined", "stale")
 
@@ -109,7 +109,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--fault", choices=sorted(FAULTS), default="crash",
                         help="crash: SIGKILL and cold start (default); pause: SIGSTOP/SIGCONT; "
-                             "partition: drop client traffic to a running broker")
+                             "partition: drop client traffic to a running broker; "
+                             "dns: block client DNS, then restart the broker")
     args = parser.parse_args(argv)
     if os.environ.get("SRE_DRILL_ACK") != "local-lab":
         print("Refusing fault injection. Set SRE_DRILL_ACK=local-lab on a disposable local lab.", file=sys.stderr)

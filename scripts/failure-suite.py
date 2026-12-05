@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from evidence import compose_workload, new_report, save_report
+from evidence import compose_workload, new_report, save_report, utc_now
 
 ROOT = Path(__file__).resolve().parents[1]
 API = f"http://localhost:{os.getenv('API_PORT', '8000')}"
@@ -25,6 +25,11 @@ WATCHDOG_DEADLINE_SECONDS = int(os.getenv("FAULT_WATCHDOG_SECONDS", "300"))
 PARTITION_SECONDS = int(os.getenv("PARTITION_SECONDS", "60"))
 NETFAULT_IMAGE = "mdp-netfault"
 PARTITION_CLIENTS = ("market-data", "strategy-engine")
+# DNS drill phases: how long the clients must stay fresh with DNS blocked
+# before the broker restarts, and how long they must stay cut off after the
+# broker is back, to show the failure is DNS and not the broker.
+DNS_QUIET_SECONDS = int(os.getenv("DNS_QUIET_SECONDS", "20"))
+DNS_OUTAGE_SECONDS = int(os.getenv("DNS_OUTAGE_SECONDS", "30"))
 
 
 def compose(*args):
@@ -49,14 +54,18 @@ def container_ips(service):
     return ips
 
 
-def netfault_command(target, *args):
-    """Run the netfault helper inside the target container's network namespace."""
+def netfault_command(target, *args, tool=None):
+    """Run a netfault tool inside the target container's network namespace.
+
+    The image's entrypoint is the partition tool; pass tool="dns-block" for DNS.
+    """
+    entrypoint = ["--entrypoint", tool] if tool else []
     return ["docker", "run", "--rm", "--network", f"container:{target}", "--cap-add", "NET_ADMIN",
-            NETFAULT_IMAGE, *args]
+            *entrypoint, NETFAULT_IMAGE, *args]
 
 
-def netfault(target, *args):
-    result = subprocess.run(netfault_command(target, *args), cwd=ROOT, check=True,
+def netfault(target, *args, tool=None):
+    result = subprocess.run(netfault_command(target, *args, tool=tool), cwd=ROOT, check=True,
                             capture_output=True, text=True, timeout=45)
     return result.stdout.strip()
 
@@ -69,15 +78,15 @@ def build_netfault():
                    timeout=300)
 
 
-def start_watchdog(service, deadline, heal=None):
+def start_watchdog(service, deadline, heal=()):
     """Dead-man switch: restore the service by the deadline unless cancelled.
 
     The watchdog runs in its own session, so it survives this process being
     killed (including SIGKILL), which the in-process finally block cannot.
-    It runs the optional heal command, then unpauses and starts, covering
-    every injection type.
+    It runs the heal commands (network faults), then unpauses and starts,
+    covering every injection type.
     """
-    heal_step = f"{shlex.join(heal)} >/dev/null 2>&1; " if heal else ""
+    heal_step = "".join(f"{shlex.join(command)} >/dev/null 2>&1; " for command in heal)
     script = (f"sleep {int(deadline)}; {heal_step}"
               f"docker compose unpause {service} >/dev/null 2>&1; "
               f"docker compose start {service} >/dev/null 2>&1")
@@ -130,6 +139,8 @@ def run(scenario):
         return malformed_tick()
     if scenario == "broker-partition":
         return broker_partition()
+    if scenario == "broker-dns":
+        return broker_dns()
     service = {"consumer": "strategy-engine", "producer": "market-data", "broker": "kafka",
                "broker-crash": "kafka", "strategy-restart": "strategy-engine",
                "scrape-loss": "reliability-probe"}[scenario]
@@ -262,7 +273,7 @@ def broker_partition():
         peers = [ip for client in PARTITION_CLIENTS for ip in container_ips(client)]
         report["partitioned_ips"] = peers
         watchdog = start_watchdog("kafka", WATCHDOG_DEADLINE_SECONDS,
-                                  heal=netfault_command(broker, "off"))
+                                  heal=[netfault_command(broker, "off")])
         started = time.monotonic()
         changed = True
         netfault(broker, "on", *peers)
@@ -305,6 +316,130 @@ def broker_partition():
             print(json.dumps(report))
 
 
+def broker_accepting():
+    """Ask the broker directly; the exporter's kafka_brokers can lag a restart."""
+    result = subprocess.run(
+        ["docker", "compose", "exec", "-T", "kafka", "kafka-broker-api-versions",
+         "--bootstrap-server", "kafka:9092"],
+        cwd=ROOT, capture_output=True, text=True, timeout=45)
+    return result.returncode == 0
+
+
+def fresh():
+    status, state = request(API + "/strategy")
+    return status == 200 and state["ageSeconds"] < 10
+
+
+def hold(seconds, condition, failure):
+    """Require a condition to stay true for the whole period."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not condition():
+            raise RuntimeError(failure)
+        time.sleep(2)
+
+
+def broker_dns():
+    """Take DNS away from the clients, then make them reconnect.
+
+    Open connections do not use DNS, so the clients must first stay fresh
+    with DNS blocked. A broker restart then forces them to reconnect, which
+    needs the advertised name kafka:9092; they must stay cut off while the
+    broker reports healthy. Restoring DNS must recover them without
+    restarting either client.
+    """
+    alert = 'ALERTS{alertname="StaleStrategyData",alertstate="firing"}'
+    recovery_timeout = 180
+    report = new_report(ROOT, "broker-dns", {
+        "injection": "drop queries to Docker's embedded DNS in each client's network namespace, "
+                     "then restart the broker",
+        "service": "kafka",
+        "dns_blocked_clients": list(PARTITION_CLIENTS),
+        "dns_quiet_seconds": DNS_QUIET_SECONDS,
+        "dns_outage_seconds": DNS_OUTAGE_SECONDS,
+        "baseline_timeout_seconds": 120,
+        "detection_timeout_seconds": 120,
+        "recovery_timeout_seconds": recovery_timeout,
+        "watchdog_deadline_seconds": WATCHDOG_DEADLINE_SECONDS,
+        "poll_interval_seconds": 2,
+        "sustained_recovery_samples": 3,
+        "timing_semantics": "Detection runs from the broker restart to HTTP degradation and a firing alert "
+                            "with the broker back up; recovery runs from DNS restore to alert clearance "
+                            "and sustained fresh progress",
+    })
+    report["workload"] = compose_workload(ROOT)
+    report["timeline_utc"] = timeline = {}
+    clients = []
+    blocked = False
+    watchdog = None
+
+    def restore_dns():
+        for client in clients:
+            netfault(client, "off", tool="dns-block")
+
+    try:
+        build_netfault()
+        eventually(lambda: request(API + "/ready")[0] == 200, 120)
+        clients = [container_id(client) for client in PARTITION_CLIENTS]
+        watchdog = start_watchdog("kafka", WATCHDOG_DEADLINE_SECONDS,
+                                  heal=[netfault_command(c, "off", tool="dns-block") for c in clients])
+        blocked = True
+        for client in clients:
+            netfault(client, "on", tool="dns-block")
+        timeline["dns_blocked"] = utc_now()
+
+        # Phase 1: DNS is not on the data path of open connections.
+        hold(DNS_QUIET_SECONDS, fresh, "Clients lost fresh data with only DNS blocked")
+        report["fresh_with_dns_blocked_seconds"] = DNS_QUIET_SECONDS
+
+        # Phase 2: force reconnects; with the broker back, only DNS stands in the way.
+        started = time.monotonic()
+        timeline["broker_restart"] = utc_now()
+        compose("restart", "kafka")
+        eventually(broker_accepting, 120)
+        timeline["broker_accepting"] = utc_now()
+        report["broker_back_seconds"] = round(time.monotonic() - started, 2)
+        eventually(lambda: request(API + "/ready")[0] == 503 and bool(query(alert)), 120)
+        timeline["detected"] = utc_now()
+        report["detection_seconds"] = round(time.monotonic() - started, 2)
+        hold(DNS_OUTAGE_SECONDS, lambda: broker_accepting() and not fresh(),
+             "Clients recovered while DNS was still blocked")
+        report["cut_off_with_broker_up_seconds"] = DNS_OUTAGE_SECONDS
+
+        # Phase 3: restore DNS; clients must re-resolve on their own.
+        restore_dns()
+        blocked = False
+        timeline["dns_restored"] = utc_now()
+        report["watchdog_cancelled"] = cancel_watchdog(watchdog)
+        report["rules_after_restore"] = [netfault(c, "status", tool="dns-block") for c in clients]
+        if any(rules != "NO_DNS_BLOCK" for rules in report["rules_after_restore"]):
+            raise RuntimeError("DNS block rules remain after restore")
+        started = time.monotonic()
+        eventually(lambda: request(API + "/ready")[0] == 200 and not query(alert), recovery_timeout)
+        timeline["recovered"] = utc_now()
+        require_fresh_progress()
+        report["recovery_seconds"] = round(time.monotonic() - started, 2)
+        report["passed"] = True
+    except BaseException as error:
+        report["error"] = str(error)
+        raise
+    finally:
+        try:
+            if blocked:
+                try:
+                    restore_dns()
+                    compose("start", "kafka")
+                except BaseException as restore_error:
+                    report["passed"] = False
+                    report["restoration_error"] = str(restore_error)
+                    report["watchdog_left_armed"] = watchdog is not None and watchdog.poll() is None
+                    raise
+            cancel_watchdog(watchdog)
+        finally:
+            save_report(ROOT, report, "fault-broker-dns")
+            print(json.dumps(report))
+
+
 def malformed_tick():
     report = new_report(ROOT, "malformed-tick", {
         "injection": "publish-invalid-payloads", "topic": "ticks-v2",
@@ -334,10 +469,11 @@ def malformed_tick():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    # broker-partition needs the netfault helper image, so it is run on its
-    # own (or through make sre-kafka-drill FAULT=partition), not with "all".
+    # broker-partition and broker-dns need the netfault helper image, so they
+    # run on their own (make sre-kafka-drill FAULT=partition or FAULT=dns),
+    # not with "all".
     scenarios = ["consumer", "producer", "broker", "broker-crash", "strategy-restart", "malformed-tick", "scrape-loss"]
-    parser.add_argument("scenario", choices=[*scenarios, "broker-partition", "all"])
+    parser.add_argument("scenario", choices=[*scenarios, "broker-partition", "broker-dns", "all"])
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
