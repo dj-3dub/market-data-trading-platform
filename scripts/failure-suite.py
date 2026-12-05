@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import time
@@ -19,20 +20,65 @@ PROM = f"http://localhost:{os.getenv('PROMETHEUS_PORT', '9090')}"
 
 
 WATCHDOG_DEADLINE_SECONDS = int(os.getenv("FAULT_WATCHDOG_SECONDS", "300"))
+# Hold a partition past the consumer's 45 s session timeout (the librdkafka
+# default) so the broker evicts the consumer and recovery includes a rejoin.
+PARTITION_SECONDS = int(os.getenv("PARTITION_SECONDS", "60"))
+NETFAULT_IMAGE = "mdp-netfault"
+PARTITION_CLIENTS = ("market-data", "strategy-engine")
 
 
 def compose(*args):
     subprocess.run(["docker", "compose", *args], cwd=ROOT, check=True, timeout=45)
 
 
-def start_watchdog(service, deadline):
+def container_id(service):
+    result = subprocess.run(["docker", "compose", "ps", "-q", service], cwd=ROOT, check=True,
+                            capture_output=True, text=True, timeout=30)
+    if not result.stdout.strip():
+        raise RuntimeError(f"No running container for {service}")
+    return result.stdout.split()[0]
+
+
+def container_ips(service):
+    result = subprocess.run(
+        ["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+         container_id(service)], cwd=ROOT, check=True, capture_output=True, text=True, timeout=30)
+    ips = result.stdout.split()
+    if not ips:
+        raise RuntimeError(f"No IP address for {service}")
+    return ips
+
+
+def netfault_command(target, *args):
+    """Run the netfault helper inside the target container's network namespace."""
+    return ["docker", "run", "--rm", "--network", f"container:{target}", "--cap-add", "NET_ADMIN",
+            NETFAULT_IMAGE, *args]
+
+
+def netfault(target, *args):
+    result = subprocess.run(netfault_command(target, *args), cwd=ROOT, check=True,
+                            capture_output=True, text=True, timeout=45)
+    return result.stdout.strip()
+
+
+def build_netfault():
+    # Host network: the lab's firewall may block the default bridge from the
+    # package mirror, and the build happens before any fault is injected.
+    subprocess.run(["docker", "build", "--network", "host", "-q", "-t", NETFAULT_IMAGE,
+                    str(ROOT / "tools/netfault")], cwd=ROOT, check=True, capture_output=True,
+                   timeout=300)
+
+
+def start_watchdog(service, deadline, heal=None):
     """Dead-man switch: restore the service by the deadline unless cancelled.
 
     The watchdog runs in its own session, so it survives this process being
     killed (including SIGKILL), which the in-process finally block cannot.
-    It both unpauses and starts, covering every injection type.
+    It runs the optional heal command, then unpauses and starts, covering
+    every injection type.
     """
-    script = (f"sleep {int(deadline)}; "
+    heal_step = f"{shlex.join(heal)} >/dev/null 2>&1; " if heal else ""
+    script = (f"sleep {int(deadline)}; {heal_step}"
               f"docker compose unpause {service} >/dev/null 2>&1; "
               f"docker compose start {service} >/dev/null 2>&1")
     return subprocess.Popen(["sh", "-c", script], cwd=ROOT, start_new_session=True,
@@ -82,6 +128,8 @@ def interrupted(signum, frame):
 def run(scenario):
     if scenario == "malformed-tick":
         return malformed_tick()
+    if scenario == "broker-partition":
+        return broker_partition()
     service = {"consumer": "strategy-engine", "producer": "market-data", "broker": "kafka",
                "broker-crash": "kafka", "strategy-restart": "strategy-engine",
                "scrape-loss": "reliability-probe"}[scenario]
@@ -144,16 +192,7 @@ def run(scenario):
         if scenario == "consumer":
             eventually(lambda: any(float(row["value"][1]) <= 10 for row in query(
                 'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})')), 30)
-        # Require advancing source timestamps, not just a healthy HTTP process.
-        _, state = request(API + "/strategy")
-        previous = state["timestamp"]
-        for _ in range(3):
-            eventually(lambda: request(API + "/strategy")[1]["timestamp"] > previous, 30)
-            time.sleep(2)
-            status, state = request(API + "/strategy")
-            if status != 200 or state["ageSeconds"] >= 10:
-                raise RuntimeError("Recovery did not remain fresh")
-            previous = state["timestamp"]
+        require_fresh_progress()
         report["recovery_seconds"] = round(time.monotonic() - started, 2)
         report["passed"] = True
     except BaseException as error:
@@ -173,6 +212,96 @@ def run(scenario):
             cancel_watchdog(watchdog)
         finally:
             save_report(ROOT, report, f"fault-{scenario}")
+            print(json.dumps(report))
+
+
+def require_fresh_progress():
+    """Require advancing source timestamps, not just a healthy HTTP process."""
+    _, state = request(API + "/strategy")
+    previous = state["timestamp"]
+    for _ in range(3):
+        eventually(lambda: request(API + "/strategy")[1]["timestamp"] > previous, 30)
+        time.sleep(2)
+        status, state = request(API + "/strategy")
+        if status != 200 or state["ageSeconds"] >= 10:
+            raise RuntimeError("Recovery did not remain fresh")
+        previous = state["timestamp"]
+
+
+def broker_partition():
+    """Cut the producer and consumer off from a running broker.
+
+    Unlike pause or crash, the broker keeps running and stays connected to
+    ZooKeeper and the lag exporter. Packets between it and the clients are
+    dropped, so client connections hang until their own timeouts fire.
+    """
+    alert = 'ALERTS{alertname="StaleStrategyData",alertstate="firing"}'
+    recovery_timeout = 180
+    report = new_report(ROOT, "broker-partition", {
+        "injection": "iptables DROP in the broker's network namespace",
+        "service": "kafka",
+        "partitioned_clients": list(PARTITION_CLIENTS),
+        "partition_seconds": PARTITION_SECONDS,
+        "baseline_timeout_seconds": 120,
+        "detection_timeout_seconds": 60,
+        "recovery_timeout_seconds": recovery_timeout,
+        "watchdog_deadline_seconds": WATCHDOG_DEADLINE_SECONDS,
+        "poll_interval_seconds": 2,
+        "sustained_recovery_samples": 3,
+        "timing_semantics": "Detection includes HTTP degradation and firing alert while the broker stays up; "
+                            "recovery runs from heal to alert clearance and sustained fresh progress",
+    })
+    report["workload"] = compose_workload(ROOT)
+    broker = None
+    changed = False
+    watchdog = None
+    try:
+        build_netfault()
+        eventually(lambda: request(API + "/ready")[0] == 200, 120)
+        broker = container_id("kafka")
+        peers = [ip for client in PARTITION_CLIENTS for ip in container_ips(client)]
+        report["partitioned_ips"] = peers
+        watchdog = start_watchdog("kafka", WATCHDOG_DEADLINE_SECONDS,
+                                  heal=netfault_command(broker, "off"))
+        started = time.monotonic()
+        changed = True
+        netfault(broker, "on", *peers)
+        eventually(lambda: request(API + "/ready")[0] == 503 and bool(query(alert)), 60)
+        report["detection_seconds"] = round(time.monotonic() - started, 2)
+        # The point of a partition: the dependency is unreachable, not down.
+        report["broker_up_during_partition"] = any(
+            float(row["value"][1]) >= 1 for row in query("kafka_brokers"))
+        if not report["broker_up_during_partition"]:
+            raise RuntimeError("Broker left the cluster; this was an outage, not a partition")
+        time.sleep(max(0.0, PARTITION_SECONDS - (time.monotonic() - started)))
+        report["partition_held_seconds"] = round(time.monotonic() - started, 2)
+        netfault(broker, "off")
+        changed = False
+        report["watchdog_cancelled"] = cancel_watchdog(watchdog)
+        report["rules_after_heal"] = netfault(broker, "status")
+        if report["rules_after_heal"] != "NO_PARTITION":
+            raise RuntimeError("Partition rules remain after heal")
+        started = time.monotonic()
+        eventually(lambda: request(API + "/ready")[0] == 200 and not query(alert), recovery_timeout)
+        require_fresh_progress()
+        report["recovery_seconds"] = round(time.monotonic() - started, 2)
+        report["passed"] = True
+    except BaseException as error:
+        report["error"] = str(error)
+        raise
+    finally:
+        try:
+            if changed:
+                try:
+                    netfault(broker, "off")
+                except BaseException as restore_error:
+                    report["passed"] = False
+                    report["restoration_error"] = str(restore_error)
+                    report["watchdog_left_armed"] = watchdog is not None and watchdog.poll() is None
+                    raise
+            cancel_watchdog(watchdog)
+        finally:
+            save_report(ROOT, report, "fault-broker-partition")
             print(json.dumps(report))
 
 
@@ -205,8 +334,10 @@ def malformed_tick():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    # broker-partition needs the netfault helper image, so it is run on its
+    # own (or through make sre-kafka-drill FAULT=partition), not with "all".
     scenarios = ["consumer", "producer", "broker", "broker-crash", "strategy-restart", "malformed-tick", "scrape-loss"]
-    parser.add_argument("scenario", choices=[*scenarios, "all"])
+    parser.add_argument("scenario", choices=[*scenarios, "broker-partition", "all"])
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)

@@ -19,7 +19,7 @@ class FakeWatchdog:
 def stub_watchdog(monkeypatch, runner):
     started = []
 
-    def start(service, deadline):
+    def start(service, deadline, heal=None):
         started.append(FakeWatchdog())
         return started[-1]
 
@@ -127,3 +127,112 @@ def test_watchdog_restores_after_deadline_without_its_parent(monkeypatch, tmp_pa
     watchdog.wait(timeout=10)
     assert calls.read_text().splitlines() == ["compose unpause kafka", "compose start kafka"]
     assert runner.cancel_watchdog(watchdog) is False
+
+
+def stub_partition(monkeypatch, runner, tmp_path, fail_on=None, brokers=1):
+    """Stub docker for broker-partition; returns the netfault calls made."""
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "PARTITION_SECONDS", 0)
+    monkeypatch.setattr(runner, "build_netfault", lambda: None)
+    monkeypatch.setattr(runner, "container_id", lambda service: f"{service}-id")
+    monkeypatch.setattr(runner, "container_ips",
+                        lambda service: {"market-data": ["10.0.0.2"], "strategy-engine": ["10.0.0.3"]}[service])
+    monkeypatch.setattr(runner, "query", lambda expr: [{"value": [0, str(brokers)]}]
+                        if expr == "kafka_brokers" else [])
+    monkeypatch.setattr(runner, "require_fresh_progress", lambda: None)
+    monkeypatch.setattr(runner, "eventually", lambda check, timeout: None)
+    calls = []
+    state = {"on": False}
+
+    def netfault(target, *args):
+        calls.append((target, *args))
+        if args[0] == fail_on:
+            raise TimeoutError(f"netfault {fail_on} failed")
+        if args[0] == "on":
+            state["on"] = True
+        elif args[0] == "off":
+            state["on"] = False
+        return "-N MDP_PARTITION" if state["on"] else "NO_PARTITION"
+
+    monkeypatch.setattr(runner, "netfault", netfault)
+    return calls
+
+
+def test_partition_drops_both_clients_then_heals(monkeypatch, tmp_path):
+    runner = load("failure_runner_partition", "scripts/failure-suite.py")
+    calls = stub_partition(monkeypatch, runner, tmp_path)
+    heals = []
+
+    def start(service, deadline, heal=None):
+        heals.append(heal)
+        return FakeWatchdog()
+
+    monkeypatch.setattr(runner, "start_watchdog", start)
+    monkeypatch.setattr(runner, "cancel_watchdog", lambda w: True)
+    runner.run("broker-partition")
+
+    assert calls == [("kafka-id", "on", "10.0.0.2", "10.0.0.3"),
+                     ("kafka-id", "off"), ("kafka-id", "status")]
+    assert heals == [runner.netfault_command("kafka-id", "off")]
+    evidence = json.loads((tmp_path / "artifacts/fault-broker-partition.json").read_text())
+    assert evidence["passed"] is True
+    assert evidence["broker_up_during_partition"] is True
+    assert evidence["rules_after_heal"] == "NO_PARTITION"
+
+
+def test_partition_heals_when_detection_fails(monkeypatch, tmp_path):
+    runner = load("failure_runner_partition_fail", "scripts/failure-suite.py")
+    calls = stub_partition(monkeypatch, runner, tmp_path)
+    checks = []
+
+    def eventually(check, timeout):
+        checks.append(timeout)
+        if len(checks) > 1:
+            raise TimeoutError("stale alert never fired")
+
+    monkeypatch.setattr(runner, "eventually", eventually)
+    watchdogs = stub_watchdog(monkeypatch, runner)
+    with pytest.raises(TimeoutError):
+        runner.run("broker-partition")
+    assert calls[-1] == ("kafka-id", "off")
+    assert watchdogs[0].cancelled
+    evidence = json.loads((tmp_path / "artifacts/fault-broker-partition.json").read_text())
+    assert evidence["passed"] is False
+
+
+def test_partition_with_broker_down_is_not_a_partition(monkeypatch, tmp_path):
+    runner = load("failure_runner_partition_down", "scripts/failure-suite.py")
+    calls = stub_partition(monkeypatch, runner, tmp_path, brokers=0)
+    stub_watchdog(monkeypatch, runner)
+    with pytest.raises(RuntimeError, match="not a partition"):
+        runner.run("broker-partition")
+    assert calls[-1] == ("kafka-id", "off")
+
+
+def test_failed_heal_leaves_watchdog_armed(monkeypatch, tmp_path):
+    runner = load("failure_runner_partition_armed", "scripts/failure-suite.py")
+    stub_partition(monkeypatch, runner, tmp_path, fail_on="off")
+    watchdogs = stub_watchdog(monkeypatch, runner)
+    with pytest.raises(TimeoutError):
+        runner.run("broker-partition")
+    assert not watchdogs[0].cancelled
+    evidence = json.loads((tmp_path / "artifacts/fault-broker-partition.json").read_text())
+    assert evidence["watchdog_left_armed"] is True
+    assert evidence["restoration_error"]
+
+
+def test_watchdog_runs_heal_command_before_restoring(monkeypatch, tmp_path):
+    runner = load("failure_runner_watchdog_heal", "scripts/failure-suite.py")
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    calls = tmp_path / "docker-calls"
+    fake = tmp_path / "bin/docker"
+    fake.parent.mkdir()
+    fake.write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+
+    watchdog = runner.start_watchdog("kafka", 1, heal=runner.netfault_command("kafka-id", "off"))
+    watchdog.wait(timeout=10)
+    assert calls.read_text().splitlines() == [
+        "run --rm --network container:kafka-id --cap-add NET_ADMIN mdp-netfault off",
+        "compose unpause kafka", "compose start kafka"]
