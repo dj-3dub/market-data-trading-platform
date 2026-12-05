@@ -58,8 +58,16 @@ curl -fsS http://127.0.0.1:9090/api/v1/targets \
   | python3 -m json.tool
 ```
 
-The current lab target is 172.18.0.1:9108.
-This Docker bridge gateway may change.
+Prometheus scrapes host.docker.internal:9108, which Docker maps to
+the host gateway, so the target survives Docker network changes.
+
+If the target reports "context deadline exceeded" while the receiver
+answers on 127.0.0.1:9108, the host firewall is dropping traffic from
+Docker. With ufw, allow the Docker address range to reach the port:
+
+```bash
+sudo ufw allow from 172.16.0.0/12 to any port 9108 proto tcp
+```
 
 ## Controlled failure injection
 
