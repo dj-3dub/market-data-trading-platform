@@ -1,11 +1,11 @@
 # Dockerfile for the Wacker-Watch eBPF collector
-# - Builds a Python-based container on Ubuntu 24.04 with BCC + Prometheus client
+# - Builds a Python-based container on Ubuntu 26.04 with BCC + Prometheus client
 # - Designed to run as a non-root user; the container must still be started
 #   with specific kernel capabilities to load eBPF programs (see run notes).
 # - Build context is this directory: agents/wacker-watch
 #   docker build -t wacker-watch:latest agents/wacker-watch
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -19,7 +19,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Create a non-root user to run the collector.
-# NOTE: ubuntu:24.04 already ships an "ubuntu" user at uid 1000, so the
+# NOTE: ubuntu:26.04 still ships an "ubuntu" user at uid 1000, so the
 # collector uses 1001 to stay deterministic.
 RUN useradd --create-home --shell /bin/bash --uid 1001 wacker
 

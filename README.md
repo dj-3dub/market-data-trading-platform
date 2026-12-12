@@ -131,7 +131,7 @@ All ports bind to `127.0.0.1` and can be overridden, e.g. `WEB_PORT=8090 make up
 | `KAFKA_EXPORTER_PORT` | 9308 | kafka-exporter |
 | `MARKET_DATA_PORT` | 7001 | market-data |
 
-Kafka records and offsets, ZooKeeper, Grafana, Prometheus history (35 days)
+Kafka records and offsets (KRaft metadata included), Grafana, Prometheus history (35 days)
 and the producer and strategy SQLite state live in named volumes and survive
 container recreation; `make test-persistence` verifies this. `make down`
 stops the stack and keeps volumes. To reach the lab from another machine, use

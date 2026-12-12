@@ -119,10 +119,22 @@ make down
 ```
 
 `make down` stops the default stack. Stop the optional agent with `make agent-down`.
-Named volumes retain Kafka records/committed offsets, ZooKeeper state, Grafana
-state and Prometheus history across container recreation. Producer and strategy state use dedicated SQLite volumes. Run `make test-persistence` to verify storage behavior on your host.
+Named volumes retain Kafka records/committed offsets (KRaft metadata included),
+Grafana state and Prometheus history across container recreation. Producer and strategy state use dedicated SQLite volumes. Run `make test-persistence` to verify storage behavior on your host.
 `make down` preserves volumes; `docker compose down -v` and `make clean` delete
 them. See [Priority 1 operations](priority-1.md) for upgrade instructions.
+
+**Upgrading from the ZooKeeper-based stack:** Kafka now runs in KRaft mode
+(Confluent Platform 8 removed ZooKeeper) and stores its data in a new
+`kafka-data-kraft` volume. ZooKeeper-mode log directories cannot be reused, so
+the first `make up` after the upgrade starts with an empty topic. Producer and
+strategy checkpoints are tied to topic offsets and fail closed against a new
+topic, so they move with it to `producer-state-kraft` and
+`strategy-state-kraft`, and the pipeline starts fresh. The old volumes are left
+untouched for rollback. Remove the orphaned ZooKeeper container with
+`docker compose up -d --remove-orphans`, and once you no longer need the old
+data: `docker volume rm <project>_kafka-data <project>_zookeeper-data
+<project>_zookeeper-log <project>_producer-state-v2 <project>_strategy-state-v2`.
 
 
 ## Open the VM demo from your P720

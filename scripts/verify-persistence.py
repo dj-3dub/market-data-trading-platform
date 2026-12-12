@@ -83,7 +83,7 @@ def interrupted(signum, frame):
 
 def main():
     report = new_report(ROOT, "container-recreation", {
-        "recreated_services": ["zookeeper", "kafka", "grafana", "prometheus"],
+        "recreated_services": ["kafka", "grafana", "prometheus"],
         "paused_workload_services": ["market-data", "strategy-engine"],
         "volumes_removed": False, "poll_interval_seconds": 2,
     })
@@ -112,7 +112,7 @@ def main():
         compose("stop", "market-data", "strategy-engine")
         offsets_before = eventually(offsets)
         report["offsets_before"] = offsets_before
-        compose("up", "-d", "--force-recreate", "zookeeper", "kafka", "grafana", "prometheus")
+        compose("up", "-d", "--force-recreate", "kafka", "grafana", "prometheus")
         eventually(lambda: kafka("kafka-broker-api-versions"))
         record = eventually(lambda: kafka("kafka-console-consumer", "--topic", topic,
                                          "--from-beginning", "--max-messages", "1", "--timeout-ms", "10000"))
