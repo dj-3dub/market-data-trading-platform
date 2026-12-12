@@ -4,7 +4,7 @@
 
 Show how the trading data lab **detects, contains, and recovers from a Kafka
 dependency failure**, with evidence rather than assumptions. This is not a
-high-availability Kafka cluster: Compose runs one broker and one ZooKeeper.
+high-availability Kafka cluster: Compose runs one broker in KRaft mode, acting as its own controller.
 By default the drill **crashes the broker** (`SIGKILL`, no clean shutdown)
 and cold-starts it; `FAULT=pause` keeps the earlier `SIGSTOP`/`SIGCONT`
 variant, `FAULT=partition` cuts the clients off from a broker that keeps
@@ -82,7 +82,7 @@ restore fails it is left armed and its state is recorded as
 
 ### Network partition
 
-`FAULT=partition` leaves the broker running, still connected to ZooKeeper
+`FAULT=partition` leaves the broker running, still serving its own KRaft controller
 and the lag exporter, and silently drops all traffic between it and the
 producer (`market-data`) and consumer (`strategy-engine`). The
 [`tools/netfault`](../../tools/netfault) helper image does this with

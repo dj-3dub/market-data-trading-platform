@@ -243,7 +243,7 @@ def broker_partition():
     """Cut the producer and consumer off from a running broker.
 
     Unlike pause or crash, the broker keeps running and stays connected to
-    ZooKeeper and the lag exporter. Packets between it and the clients are
+    its own KRaft controller and the lag exporter. Packets between it and the clients are
     dropped, so client connections hang until their own timeouts fire.
     """
     alert = 'ALERTS{alertname="StaleStrategyData",alertstate="firing"}'

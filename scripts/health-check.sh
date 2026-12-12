@@ -52,7 +52,7 @@ section "Containers"
 if ! docker compose ps >/dev/null 2>&1; then
   record FAIL "docker compose" "cannot talk to Docker - is the daemon running?"
 else
-  for svc in zookeeper kafka market-data strategy-engine api-gateway \
+  for svc in kafka market-data strategy-engine api-gateway \
              web-frontend prometheus grafana kafka-exporter kafka-ui; do
     # -a so a stopped container is reported as stopped, not as missing
     cid="$(docker compose ps -aq "$svc" 2>/dev/null || true)"

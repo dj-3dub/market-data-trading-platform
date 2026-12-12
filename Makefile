@@ -5,7 +5,7 @@
 #
 # Workloads:
 #   - Python FastAPI market-data service
-#   - Apache Kafka / ZooKeeper
+#   - Apache Kafka (KRaft mode)
 #   - .NET strategy engine
 #   - Python API gateway
 #   - Web frontend
@@ -32,9 +32,9 @@ COMPOSE := docker compose \
 AGENT_DIR    := agents/wacker-watch
 AGENT_SCRIPT := $(AGENT_DIR)/cmd/wacker_watch.py
 
-ALLOY_IMAGE := grafana/alloy:v1.21.3
+ALLOY_IMAGE := grafana/alloy:v1.22.1
 CURL_IMAGE  := curlimages/curl:latest
-PROM_IMAGE  := prom/prometheus:v3.15.1
+PROM_IMAGE  := prom/prometheus:v3.17.0
 
 ALLOY_CONFIG := monitoring/alloy/config.alloy
 TEMPO_CONFIG := monitoring/tempo/tempo.yaml
@@ -458,7 +458,7 @@ priority2-acceptance: acceptance
 # WARNING:
 # This operation deletes Compose-managed Docker volumes.
 # That includes persistent Kafka, Grafana, Prometheus,
-# Tempo, application state, and ZooKeeper data.
+# Tempo, and application state.
 #
 # Regular shutdown:
 #   make down

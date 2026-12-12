@@ -60,10 +60,9 @@ def test_compose_storage_access_and_internal_kafka_contract():
         else:
             assert all(port.startswith("127.0.0.1:") for port in ports), name
     expected = {
-        "kafka": {"kafka-data:/var/lib/kafka/data"},
-        "market-data": {"producer-state-v2:/data"},
-        "strategy-engine": {"strategy-state-v2:/data"},
-        "zookeeper": {"zookeeper-data:/var/lib/zookeeper/data", "zookeeper-log:/var/lib/zookeeper/log"},
+        "kafka": {"kafka-data-kraft:/var/lib/kafka/data"},
+        "market-data": {"producer-state-kraft:/data"},
+        "strategy-engine": {"strategy-state-kraft:/data"},
         "grafana": {"grafana-data:/var/lib/grafana"},
         "prometheus": {"prometheus-data:/prometheus"},
     }
@@ -75,6 +74,10 @@ def test_compose_storage_access_and_internal_kafka_contract():
     assert "INTERNAL://kafka:9092" in kafka["environment"]["KAFKA_ADVERTISED_LISTENERS"]
     assert "HOST://localhost:${KAFKA_PORT:-9092}" in kafka["environment"]["KAFKA_ADVERTISED_LISTENERS"]
     assert kafka["environment"]["KAFKA_INTER_BROKER_LISTENER_NAME"] == "INTERNAL"
+    # KRaft: the broker is its own controller and the controller port is never published.
+    assert "zookeeper" not in services
+    assert kafka["environment"]["KAFKA_PROCESS_ROLES"] == "broker,controller"
+    assert not any(port.endswith(":9093") for port in kafka["ports"])
     password = next(value for value in services["grafana"]["environment"] if value.startswith("GF_SECURITY_ADMIN_PASSWORD="))
     assert "${GRAFANA_ADMIN_PASSWORD:?" in password
     assert config["networks"]["trading-net"] == {"driver": "bridge"}

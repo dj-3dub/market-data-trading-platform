@@ -50,8 +50,9 @@ two processes sharing this state from running concurrently.
 
 Missing Kafka history fails closed. Never recreate a topic under the same name
 while retaining its old checkpoint. Backup and restore Kafka history and local
-state consistently. The local Compose volumes are `producer-state-v2` and
-`strategy-state-v2`; stop their writers before copying SQLite files, including WAL
+state consistently. The local Compose volumes are `producer-state-kraft` and
+`strategy-state-kraft`, paired with the `kafka-data-kraft` broker volume (the
+earlier `-v2` volumes belong to the retired ZooKeeper-mode broker); stop their writers before copying SQLite files, including WAL
 and shared-memory files. AWS Fargate deployment currently lacks these durable
 application mounts, so these recovery guarantees are limited to local Compose.
 

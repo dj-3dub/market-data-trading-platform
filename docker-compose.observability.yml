@@ -1,7 +1,7 @@
 # Additive overlay: use with the existing docker-compose.yml.
 services:
   tempo:
-    image: grafana/tempo:3.1.1
+    image: grafana/tempo:3.1.2
     container_name: mdp-tempo
     command:
       - '-config.file=/etc/tempo/tempo.yaml'
@@ -17,7 +17,7 @@ services:
       - trading-net
 
   alloy:
-    image: grafana/alloy:v1.21.3
+    image: grafana/alloy:v1.22.1
     container_name: mdp-alloy
     command:
       - run
