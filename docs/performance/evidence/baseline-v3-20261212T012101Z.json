@@ -1,0 +1,354 @@
+{
+  "schema_version": 3,
+  "measurement": {
+    "started_at_utc": "2026-12-12T01:15:54.517246+00:00",
+    "finished_at_utc": "2026-12-12T01:20:54.517460+00:00",
+    "requested_duration_seconds": 300,
+    "query_step_seconds": 5,
+    "timestamp_source": "prometheus_scrape",
+    "method": "observed_counter_deltas"
+  },
+  "git": {
+    "commit": "d781f6acf10ac0ed665e36aef55eca086222b2e7",
+    "branch": "main",
+    "dirty": false
+  },
+  "host": {
+    "hostname": "debian",
+    "kernel": "6.12.118+deb13-amd64",
+    "cpu_count": 8
+  },
+  "workload": {
+    "container": "mdp-market-data",
+    "image": "market-data-trading-platform-github-market-data",
+    "container_id": "98a4acbaba06",
+    "started_at": "2026-12-12T01:09:53.667358413Z",
+    "restart_count": 0,
+    "environment": {
+      "KAFKA_TICKS_TOPIC": "ticks-v2",
+      "MARKET_SYMBOLS": "FAKE,FAKE2,FAKE3",
+      "TICK_INTERVAL_SECONDS": "0.015"
+    },
+    "resource_limits": {
+      "memory_bytes": 0,
+      "nano_cpus": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    }
+  },
+  "throughput": {
+    "producer_messages_per_second": 49.271186440677965,
+    "consumer_ticks_per_second": 49.271186440677965
+  },
+  "counters": {
+    "producer_messages": {
+      "delta": 14535.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 49.271186440677965,
+      "sample_count": 60,
+      "first_sample_utc": "2026-12-12T01:15:55.949000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.949000+00:00"
+    },
+    "consumer_ticks": {
+      "delta": 14535.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 49.271186440677965,
+      "sample_count": 60,
+      "first_sample_utc": "2026-12-12T01:15:55.271000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.271000+00:00"
+    },
+    "strategy_errors": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-12-12T01:15:55.271000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.271000+00:00"
+    },
+    "producer_errors": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-12-12T01:15:55.949000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.949000+00:00"
+    },
+    "strategy_stale": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-12-12T01:15:55.271000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.271000+00:00"
+    },
+    "strategy_duplicates": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-12-12T01:15:55.271000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.271000+00:00"
+    },
+    "strategy_gaps": {
+      "delta": 0.0,
+      "elapsed_seconds": 295.0,
+      "rate_per_second": 0.0,
+      "sample_count": 60,
+      "first_sample_utc": "2026-12-12T01:15:55.271000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.271000+00:00"
+    }
+  },
+  "latency": {
+    "producer_latency": {
+      "observations": 14535.0,
+      "p50_ms": 3.621798066380943,
+      "p95_ms": 9.444607958558983,
+      "p99_ms": 16.475393700787382,
+      "first_sample_utc": "2026-12-12T01:15:55.949000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.949000+00:00",
+      "bucket_deltas": {
+        "+Inf": 14535.0,
+        "0.005": 10033.0,
+        "0.01": 14280.0,
+        "0.025": 14534.0,
+        "0.05": 14535.0,
+        "0.075": 14535.0,
+        "0.1": 14535.0,
+        "0.25": 14535.0,
+        "0.5": 14535.0,
+        "0.75": 14535.0,
+        "1.0": 14535.0,
+        "10.0": 14535.0,
+        "2.5": 14535.0,
+        "5.0": 14535.0,
+        "7.5": 14535.0
+      }
+    },
+    "end_to_end_latency": {
+      "observations": 14534.0,
+      "p50_ms": 4.002533597708746,
+      "p95_ms": 9.397712479077551,
+      "p99_ms": 9.938311326018225,
+      "first_sample_utc": "2026-12-12T01:15:55.271000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.271000+00:00",
+      "bucket_deltas": {
+        "+Inf": 14534.0,
+        "0.005": 9078.0,
+        "0.01": 14455.0,
+        "0.025": 14534.0,
+        "0.05": 14534.0,
+        "0.075": 14534.0,
+        "0.1": 14534.0,
+        "0.25": 14534.0,
+        "0.5": 14534.0,
+        "0.75": 14534.0,
+        "1.0": 14534.0,
+        "10.0": 14534.0,
+        "2.5": 14534.0,
+        "5.0": 14534.0,
+        "7.5": 14534.0
+      }
+    },
+    "processing_latency": {
+      "observations": 14535.0,
+      "p50_ms": 2.5232622734532324,
+      "p95_ms": 4.794198319561142,
+      "p99_ms": 4.9960593014374,
+      "first_sample_utc": "2026-12-12T01:15:55.271000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.271000+00:00",
+      "bucket_deltas": {
+        "+Inf": 14535.0,
+        "0.005": 14401.0,
+        "0.01": 14532.0,
+        "0.025": 14535.0,
+        "0.05": 14535.0,
+        "0.075": 14535.0,
+        "0.1": 14535.0,
+        "0.25": 14535.0,
+        "0.5": 14535.0,
+        "0.75": 14535.0,
+        "1.0": 14535.0,
+        "10.0": 14535.0,
+        "2.5": 14535.0,
+        "5.0": 14535.0,
+        "7.5": 14535.0
+      }
+    },
+    "producer_journal_prepare": {
+      "observations": 14534.0,
+      "p50_ms": 0.7571214953271028,
+      "p95_ms": 1.0880081300812994,
+      "p99_ms": 2.2696341463414633,
+      "first_sample_utc": "2026-12-12T01:15:55.949000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.949000+00:00",
+      "bucket_deltas": {
+        "+Inf": 14534.0,
+        "0.0005": 389.0,
+        "0.001": 13764.0,
+        "0.0025": 14502.0,
+        "0.005": 14530.0,
+        "0.0075": 14534.0,
+        "0.01": 14534.0,
+        "0.015": 14534.0,
+        "0.025": 14534.0,
+        "0.05": 14534.0,
+        "0.1": 14534.0,
+        "0.25": 14534.0,
+        "0.5": 14534.0,
+        "1.0": 14534.0,
+        "5.0": 14534.0
+      }
+    },
+    "producer_kafka_publish": {
+      "observations": 14535.0,
+      "p50_ms": 3.765396255630631,
+      "p95_ms": 4.916288358671172,
+      "p99_ms": 6.228488372093018,
+      "first_sample_utc": "2026-12-12T01:15:55.949000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.949000+00:00",
+      "bucket_deltas": {
+        "+Inf": 14535.0,
+        "0.0005": 0.0,
+        "0.001": 0.0,
+        "0.0025": 76.0,
+        "0.005": 14284.0,
+        "0.0075": 14499.0,
+        "0.01": 14527.0,
+        "0.015": 14534.0,
+        "0.025": 14535.0,
+        "0.05": 14535.0,
+        "0.1": 14535.0,
+        "0.25": 14535.0,
+        "0.5": 14535.0,
+        "1.0": 14535.0,
+        "5.0": 14535.0
+      }
+    },
+    "producer_journal_ack": {
+      "observations": 14535.0,
+      "p50_ms": 0.7965637664913341,
+      "p95_ms": 2.190494337979094,
+      "p99_ms": 9.784274193548372,
+      "first_sample_utc": "2026-12-12T01:15:55.949000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.949000+00:00",
+      "bucket_deltas": {
+        "+Inf": 14535.0,
+        "0.0005": 389.0,
+        "0.001": 11986.0,
+        "0.0025": 14282.0,
+        "0.005": 14305.0,
+        "0.0075": 14333.0,
+        "0.01": 14395.0,
+        "0.015": 14530.0,
+        "0.025": 14535.0,
+        "0.05": 14535.0,
+        "0.1": 14535.0,
+        "0.25": 14535.0,
+        "0.5": 14535.0,
+        "1.0": 14535.0,
+        "5.0": 14535.0
+      }
+    },
+    "producer_cycle": {
+      "observations": 14535.0,
+      "p50_ms": 4.318739361169521,
+      "p95_ms": 7.286428400383141,
+      "p99_ms": 13.150862068965505,
+      "first_sample_utc": "2026-12-12T01:15:55.949000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.949000+00:00",
+      "bucket_deltas": {
+        "+Inf": 14535.0,
+        "0.0005": 0.0,
+        "0.001": 0.0,
+        "0.0025": 2.0,
+        "0.005": 9989.0,
+        "0.0075": 14165.0,
+        "0.01": 14280.0,
+        "0.015": 14454.0,
+        "0.025": 14534.0,
+        "0.05": 14535.0,
+        "0.1": 14535.0,
+        "0.25": 14535.0,
+        "0.5": 14535.0,
+        "1.0": 14535.0,
+        "5.0": 14535.0
+      }
+    },
+    "producer_wait": {
+      "observations": 14534.0,
+      "p50_ms": 15.252941176470587,
+      "p95_ms": 15.480588235294118,
+      "p99_ms": 15.676567164179103,
+      "first_sample_utc": "2026-12-12T01:15:55.949000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.949000+00:00",
+      "bucket_deltas": {
+        "+Inf": 14534.0,
+        "0.0075": 0.0,
+        "0.0135": 0.0,
+        "0.014849999999999999": 0.0,
+        "0.015": 0.0,
+        "0.0155": 14365.0,
+        "0.016": 14432.0,
+        "0.017499999999999998": 14513.0,
+        "0.02": 14534.0,
+        "0.0225": 14534.0,
+        "0.025": 14534.0,
+        "0.03": 14534.0,
+        "0.04": 14534.0,
+        "0.065": 14534.0,
+        "0.115": 14534.0,
+        "0.265": 14534.0,
+        "0.515": 14534.0,
+        "1.015": 14534.0,
+        "5.015": 14534.0
+      }
+    },
+    "producer_wait_overshoot": {
+      "observations": 14534.0,
+      "p50_ms": 0.2529411764705882,
+      "p95_ms": 0.4805882352941177,
+      "p99_ms": 0.6765671641791033,
+      "first_sample_utc": "2026-12-12T01:15:55.949000+00:00",
+      "last_sample_utc": "2026-12-12T01:20:50.949000+00:00",
+      "bucket_deltas": {
+        "+Inf": 14534.0,
+        "0.0005": 14365.0,
+        "0.001": 14432.0,
+        "0.0025": 14513.0,
+        "0.005": 14534.0,
+        "0.0075": 14534.0,
+        "0.01": 14534.0,
+        "0.015": 14534.0,
+        "0.025": 14534.0,
+        "0.05": 14534.0,
+        "0.1": 14534.0,
+        "0.25": 14534.0,
+        "0.5": 14534.0,
+        "1.0": 14534.0,
+        "5.0": 14534.0
+      }
+    }
+  },
+  "kafka_lag": {
+    "initial": 0.0,
+    "final": 0.0,
+    "maximum": 1.0,
+    "mean": 0.18333333333333332,
+    "sample_count": 60,
+    "series_count": 1
+  },
+  "unavailable_optional_metrics": {},
+  "validation": {
+    "required_metrics_present": true,
+    "observed_counter_resets": false,
+    "histogram_consistency": "passed",
+    "producer_container_unchanged": true,
+    "status": "passed_with_limitations",
+    "limitations": [
+      "Counter resets between observed scrapes may be undetectable.",
+      "Different metric families have independently scheduled scrape boundaries.",
+      "Histogram quantiles are bucket-interpolated estimates.",
+      "Counter values may include durable state restored before this run."
+    ]
+  }
+}
