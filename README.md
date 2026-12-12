@@ -11,12 +11,12 @@ each of those with evidence.
 
 <p align="center">
   <img src="docs/images/incident-timelapse.gif" width="900"
-       alt="Time-lapse of the latency dashboard while the strategy engine is paused and resumed: consumer lag climbs to 28 messages, the outage alert fires, then the backlog drains and the alert clears">
+       alt="Time-lapse of the latency dashboard while the strategy engine is paused and resumed: sequence lag climbs to 27 ticks behind the journal, the outage alert fires, then the engine catches up and the alert clears">
   <br>
-  <sub><b>Injected incident, real time-lapse</b> (recorded on the earlier Kafka pipeline; <code>make readme-media</code>
-  regenerates it). <code>make incident</code> pauses the strategy engine: lag climbs, <code>TradingServiceDown</code>
-  fires, the engine resumes and drains the backlog. On the multicast feed: detected in 29 s, recovered in 25 s,
-  sequence lag 32 ticks at detection.</sub>
+  <sub><b>Injected incident, real time-lapse</b> (<code>make readme-media</code> regenerates it).
+  <code>make incident</code> pauses the strategy engine: sequence lag climbs, <code>TradingServiceDown</code>
+  fires, the engine resumes and catches up on the feed. Detected in 24 s, recovered in 25 s,
+  sequence lag 28 ticks at detection.</sub>
 </p>
 
 ## Highlights
