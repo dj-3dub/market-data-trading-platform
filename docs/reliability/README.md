@@ -64,7 +64,7 @@ python3 -m venv .venv
   -r services/api-gateway-python/requirements.txt \
   -r services/market-data-python/requirements.txt
 .venv/bin/python -m pytest tests
-dotnet test services/strategy-csharp/tests
+dotnet test --project services/strategy-csharp/tests
 make test-rules
 docker compose up -d --build
 python3 scripts/verify-pipeline.py

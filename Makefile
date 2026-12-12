@@ -368,7 +368,7 @@ test-unit:
 	@echo "Running Python unit tests..."
 	python3 -m pytest tests labs/market-data-network/tests scripts/performance/tests
 	@echo "Running .NET tests..."
-	dotnet test services/strategy-csharp/tests
+	dotnet test --project services/strategy-csharp/tests
 
 test-rules:
 	@echo "Checking Prometheus alert rules..."
