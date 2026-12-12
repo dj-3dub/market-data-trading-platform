@@ -1,5 +1,7 @@
 # Incident: Kafka Broker Outage
 
+> **Historical record.** This page documents the Kafka pipeline. There is no broker in the multicast feed; the nearest failures are a feed blackout and a repair-path outage, covered in the [feed dependency drill](../reliability/feed-dependency-drill.md).
+
 ## Summary
 This scenario simulates a Kafka broker outage affecting market data distribution between the publisher and downstream consumers. The purpose is to validate detection, triage workflow, service dependency awareness, and recovery procedures in a trading-style event-driven environment.
 

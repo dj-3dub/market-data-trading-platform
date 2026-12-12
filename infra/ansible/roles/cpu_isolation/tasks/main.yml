@@ -1,0 +1,145 @@
+---
+# Accepts a list or a string ("2,3" or "[2,3]", as -e passes it).
+- name: Normalize the requested CPU list
+  ansible.builtin.set_fact:
+    cpu_isolation_requested: >-
+      {{ (cpu_isolation_cpus | replace('[', '') | replace(']', '') | replace(' ', '')).split(',')
+         | reject('equalto', '') | map('int') | list
+         if cpu_isolation_cpus is string else cpu_isolation_cpus | map('int') | list }}
+
+- name: Choose isolated and housekeeping CPUs
+  ansible.builtin.set_fact:
+    cpu_isolation_selected: >-
+      {{ cpu_isolation_requested if cpu_isolation_requested | length > 0
+         else (range(ansible_facts['processor_vcpus'] - cpu_isolation_count, ansible_facts['processor_vcpus']) | list
+               if ansible_facts['processor_vcpus'] >= cpu_isolation_min_cpus else []) }}
+
+- name: Skip CPU isolation
+  ansible.builtin.debug:
+    msg: >-
+      Not isolating CPUs: {{ 'disabled (cpu_isolation_enabled=false)' if not (cpu_isolation_enabled | bool)
+      else ansible_facts['processor_vcpus'] ~ ' vCPUs is below cpu_isolation_min_cpus=' ~ cpu_isolation_min_cpus }}
+  when: not (cpu_isolation_enabled | bool) or cpu_isolation_selected | length == 0
+
+- name: Isolate CPUs
+  when: (cpu_isolation_enabled | bool) and cpu_isolation_selected | length > 0
+  block:
+    - name: Derive the housekeeping set and kernel arguments
+      ansible.builtin.set_fact:
+        cpu_isolation_housekeeping: "{{ range(ansible_facts['processor_vcpus']) | difference(cpu_isolation_selected) }}"
+        cpu_isolation_list: "{{ cpu_isolation_selected | join(',') }}"
+
+    - name: Derive the kernel command line
+      ansible.builtin.set_fact:
+        cpu_isolation_cmdline: >-
+          isolcpus=managed_irq,domain,{{ cpu_isolation_list }}
+          {{ ('nohz_full=' ~ cpu_isolation_list ~ ' rcu_nocbs=' ~ cpu_isolation_list) if (cpu_isolation_nohz_full | bool) else '' }}
+          irqaffinity={{ cpu_isolation_housekeeping | join(',') }}
+
+    - name: Require a sane split
+      ansible.builtin.assert:
+        that:
+          - cpu_isolation_selected | max < ansible_facts['processor_vcpus']
+          - 0 not in cpu_isolation_selected
+          - cpu_isolation_housekeeping | length >= 1
+        fail_msg: >-
+          Cannot isolate {{ cpu_isolation_selected }} on a {{ ansible_facts['processor_vcpus'] }}-CPU host:
+          CPU 0 and at least one housekeeping CPU must stay with the scheduler.
+        quiet: true
+
+    - name: Require GRUB
+      ansible.builtin.stat:
+        path: /usr/sbin/update-grub
+      register: cpu_isolation_grub
+
+    - name: Stop without a GRUB to configure
+      ansible.builtin.assert:
+        that: cpu_isolation_grub.stat.exists
+        fail_msg: >-
+          update-grub not found. Add "{{ cpu_isolation_cmdline | trim }}" to this host's boot loader
+          by hand, or rerun with --skip-tags cpu.
+        quiet: true
+
+    - name: Add isolation to the kernel command line
+      ansible.builtin.template:
+        src: grub.cfg.j2
+        dest: "{{ cpu_isolation_grub_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Update GRUB
+
+    - name: Create the systemd manager drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Keep systemd services on housekeeping CPUs
+      ansible.builtin.template:
+        src: cpu-affinity.conf.j2
+        dest: /etc/systemd/system.conf.d/90-mdp-cpu-affinity.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Check for irqbalance
+      ansible.builtin.stat:
+        path: /etc/default/irqbalance
+      register: cpu_isolation_irqbalance
+
+    # irqaffinity= sets the boot default; irqbalance would otherwise move
+    # IRQs back onto the isolated CPUs.
+    - name: Keep irqbalance off the isolated CPUs
+      ansible.builtin.lineinfile:
+        path: /etc/default/irqbalance
+        regexp: '^#?\s*IRQBALANCE_BANNED_CPULIST='
+        line: "IRQBALANCE_BANNED_CPULIST={{ cpu_isolation_list }}"
+      when: cpu_isolation_irqbalance.stat.exists
+      notify: Restart irqbalance
+
+    - name: Write the boot configuration now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Read the running kernel command line
+      ansible.builtin.slurp:
+        src: /proc/cmdline
+      register: cpu_isolation_proc_cmdline
+
+    - name: Decide whether a reboot is pending
+      ansible.builtin.set_fact:
+        cpu_isolation_reboot_pending: >-
+          {{ (cpu_isolation_cmdline | split | reject('equalto', '') | list)
+             | difference(cpu_isolation_proc_cmdline.content | b64decode | split) | length > 0 }}
+
+    - name: Reboot into the isolated configuration
+      ansible.builtin.reboot:
+        reboot_timeout: "{{ cpu_isolation_reboot_timeout }}"
+        msg: "Rebooting to apply CPU isolation (infra/ansible host-prep)"
+      when: cpu_isolation_reboot_pending | bool and (cpu_isolation_reboot | bool)
+
+    - name: Remind that a reboot is required
+      ansible.builtin.debug:
+        msg: >-
+          CPU isolation is configured but not active: reboot {{ inventory_hostname }}, or rerun
+          with -e cpu_isolation_reboot=true. Until then nothing is isolated.
+      when: cpu_isolation_reboot_pending | bool and not (cpu_isolation_reboot | bool)
+
+    - name: Read the kernel's isolated CPU list
+      ansible.builtin.command: >-
+        python3 -c "import json;
+        s=open('/sys/devices/system/cpu/isolated').read().strip();
+        print(json.dumps(sorted(c for p in s.split(',') if p for c in
+        (range(int(p.split('-')[0]), int(p.split('-')[-1]) + 1)))))"
+      register: cpu_isolation_active
+      changed_when: false
+      when: not (cpu_isolation_reboot_pending | bool) or (cpu_isolation_reboot | bool)
+
+    - name: Require the kernel to report the isolated CPUs
+      ansible.builtin.assert:
+        that: cpu_isolation_active.stdout | from_json == cpu_isolation_selected | sort
+        fail_msg: "Kernel isolates {{ cpu_isolation_active.stdout }}, expected {{ cpu_isolation_selected | sort }}."
+        quiet: true
+      when: cpu_isolation_active is not skipped

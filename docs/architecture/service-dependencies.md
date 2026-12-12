@@ -6,23 +6,20 @@ Understanding these relationships is critical for effective troubleshooting and 
 
 ## Dependency Graph
 
-
-Market Data Service
-↓
-Kafka
-↓
-Strategy Engine
-↓
-API Gateway
-↓
-Clients
-
+```text
+Market Data Service ──multicast──► Strategy Engine ──► API Gateway ──► Clients
+        ▲                               │
+        └──── HTTP /retransmit (gaps) ──┘
+```
 
 Monitoring layer:
 
+```text
+All services, node-exporter, Wacker-Watch → Prometheus → Grafana
+```
 
-All Services → Prometheus → Grafana
-
+There is no broker between producer and engine. The engine depends on market
+data twice: for the live feed, and for the journal that repairs it.
 
 ---
 
@@ -30,38 +27,40 @@ All Services → Prometheus → Grafana
 
 ### Market Data Service
 - Depends on:
-  - Kafka (to publish messages)
+  - Its SQLite journal (a failed commit stops the producer: `worker-failed`)
+  - Nothing downstream: sending a datagram needs no receiver
 - Failure impact:
   - No new data enters the system
-  - Downstream services may continue running but process stale data
+  - Gap repair is unavailable while it is down
 
 ---
 
-### Kafka Broker
-- Central dependency for:
-  - Market Data Service (producer)
-  - Strategy Engine (consumer)
+### Multicast feed (network)
+- Depends on:
+  - A shared layer-2 segment (the Compose bridge; TTL 1)
+  - Receiver socket buffers (`net.core.rmem_max`)
 - Failure impact:
-  - Complete disruption of event flow
-  - System appears "up" but data stops moving
+  - Loss shows up as gaps, repaired automatically
+  - A blackout looks like a stale feed until traffic resumes
 
 ---
 
 ### Strategy Engine
 - Depends on:
-  - Kafka (input stream)
+  - The feed (input)
+  - Market data's `/retransmit` (only when a gap is open)
 - Provides:
   - Processed outputs and metrics
 - Failure impact:
   - No new strategy decisions
-  - API may serve stale or incomplete data
+  - API serves 503 rather than stale data
+  - Datagrams sent while it is down are repaired after restart
 
 ---
 
 ### API Gateway
 - Depends on:
-  - Strategy Engine
-  - Possibly cached or aggregated data
+  - Strategy Engine and Market Data
 - Failure impact:
   - External visibility into system is degraded
   - May mask deeper system issues
@@ -87,11 +86,18 @@ All Services → Prometheus → Grafana
 
 ## Failure Propagation Examples
 
-### Kafka Failure
-- Market data cannot be published
-- Strategy engine receives no updates
-- API serves stale data
-- Metrics may appear flat
+### Market Data Failure
+- No new ticks; the engine goes stale
+- Gaps that were open stay open until it returns (symbols blocked)
+- On restart the journal continues the same sequences; nothing is regenerated
+
+---
+
+### Feed Loss Without Repair
+- Datagrams keep arriving but a gap cannot close
+- The engine blocks the affected symbols and `/ready` returns 503
+- This is the one failure where the system is "up", data is flowing, and
+  trading is correctly refused
 
 ---
 

@@ -47,7 +47,7 @@ def test_missing_password_fails_closed(monkeypatch, tmp_path):
         grafana_password(tmp_path)
 
 
-def test_compose_storage_access_and_internal_kafka_contract():
+def test_compose_storage_access_and_feed_contract():
     config = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
     services = config["services"]
     for name, service in services.items():
@@ -60,24 +60,29 @@ def test_compose_storage_access_and_internal_kafka_contract():
         else:
             assert all(port.startswith("127.0.0.1:") for port in ports), name
     expected = {
-        "kafka": {"kafka-data-kraft:/var/lib/kafka/data"},
-        "market-data": {"producer-state-kraft:/data"},
-        "strategy-engine": {"strategy-state-kraft:/data"},
+        "market-data": {"producer-state-mcast:/data"},
+        "strategy-engine": {"strategy-state-mcast:/data"},
         "grafana": {"grafana-data:/var/lib/grafana"},
         "prometheus": {"prometheus-data:/prometheus"},
     }
     for name, volumes in expected.items():
         assert volumes <= set(services[name]["volumes"])
         assert all(volume.split(":")[0] in config["volumes"] for volume in volumes)
-    kafka = services["kafka"]
-    assert kafka["ports"] == ["127.0.0.1:${KAFKA_PORT:-9092}:29092"]
-    assert "INTERNAL://kafka:9092" in kafka["environment"]["KAFKA_ADVERTISED_LISTENERS"]
-    assert "HOST://localhost:${KAFKA_PORT:-9092}" in kafka["environment"]["KAFKA_ADVERTISED_LISTENERS"]
-    assert kafka["environment"]["KAFKA_INTER_BROKER_LISTENER_NAME"] == "INTERNAL"
-    # KRaft: the broker is its own controller and the controller port is never published.
-    assert "zookeeper" not in services
-    assert kafka["environment"]["KAFKA_PROCESS_ROLES"] == "broker,controller"
-    assert not any(port.endswith(":9093") for port in kafka["ports"])
+    # No broker: the feed is multicast on the Compose bridge, and producer and
+    # receiver must agree on the group.
+    assert not {"kafka", "kafka-ui", "kafka-exporter", "zookeeper"} & set(services)
+
+    def env(name):
+        return dict(item.split("=", 1) for item in services[name]["environment"])
+    producer, engine = env("market-data"), env("strategy-engine")
+    for key in ("FEED_GROUP", "FEED_PORT"):
+        assert producer[key] == engine[key], key
+    assert producer["FEED_TTL"] == "1"  # never leaves the bridge
+    assert engine["MARKET_DATA_URL"] == "http://market-data:7001"  # gap repair source
+    assert "market-data" in services["strategy-engine"]["depends_on"]
+    # Time sync signal: read-only collectors only, no host mounts.
+    exporter = services["node-exporter"]
+    assert "--collector.timex" in exporter["command"] and "volumes" not in exporter
     password = next(value for value in services["grafana"]["environment"] if value.startswith("GF_SECURITY_ADMIN_PASSWORD="))
     assert "${GRAFANA_ADMIN_PASSWORD:?" in password
     assert config["networks"]["trading-net"] == {"driver": "bridge"}
@@ -111,25 +116,35 @@ def test_evidence_is_traceable_and_preserves_each_run(monkeypatch, tmp_path):
 def test_workload_report_excludes_environment_secrets(monkeypatch, tmp_path):
     import evidence
     config = {"services": {
-        "market-data": {"environment": {"TICK_INTERVAL_SECONDS": "0.25", "KAFKA_TICKS_TOPIC": "ticks"}},
+        "market-data": {"environment": {"TICK_INTERVAL_SECONDS": "0.25", "FEED_GROUP": "239.192.10.9"}},
         "grafana": {"environment": {"GF_SECURITY_ADMIN_PASSWORD": "do-not-record-this"}},
     }}
     monkeypatch.setattr(evidence, "command", lambda *args: json.dumps(config))
     workload = compose_workload(tmp_path)
     assert workload["tick_interval_seconds"] == 0.25
+    assert workload["feed"] == "239.192.10.9:31001"
     assert "do-not-record-this" not in json.dumps(workload)
+
+
+def stub_persistence(monkeypatch, runner, tmp_path, run_id, after_journal=None, after_checkpoint=None):
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "new_report", lambda *args: {"run_id": run_id, "passed": False})
+    monkeypatch.setattr(runner, "compose_workload", lambda *args: {})
+    monkeypatch.setattr(runner, "eventually", lambda check, **kwargs: check())
+    monkeypatch.setattr(runner, "historical_sample", lambda *args: [{"value": [1, "1"]}])
+    journals = iter([{"stream_id": "s", "head": {"FAKE": 10}},
+                     after_journal or {"stream_id": "s", "head": {"FAKE": 12}}])
+    checkpoints = iter([{"accepted": 30, "streams": {"k": 10}, "open_gaps": []},
+                        after_checkpoint or {"accepted": 31, "streams": {"k": 11}, "open_gaps": []},
+                        {"accepted": 32, "streams": {"k": 12}, "open_gaps": []}])
+    monkeypatch.setattr(runner, "journal", lambda: next(journals))
+    monkeypatch.setattr(runner, "checkpoint", lambda: next(checkpoints))
 
 
 def test_persistence_failure_restores_workload_and_records_failure(monkeypatch, tmp_path):
     runner = load("persistence_failure", "scripts/verify-persistence.py")
-    monkeypatch.setattr(runner, "ROOT", tmp_path)
-    monkeypatch.setattr(runner, "new_report", lambda *args: {"run_id": "a" * 32, "passed": False})
-    monkeypatch.setattr(runner, "compose_workload", lambda *args: {})
-    monkeypatch.setattr(runner, "historical_sample", lambda *args: [{"value": [1, "1"]}])
-    monkeypatch.setattr(runner, "offsets", lambda: {"ticks:0": 10})
-    monkeypatch.setattr(runner, "eventually", lambda check, **kwargs: check())
+    stub_persistence(monkeypatch, runner, tmp_path, "a" * 32)
     monkeypatch.setattr(runner, "http", lambda *args, **kwargs: {"status": "ready", "database": "ok"})
-    monkeypatch.setattr(runner, "kafka", lambda *args, **kwargs: "ok")
     actions = []
 
     def compose(*args, **kwargs):
@@ -141,27 +156,23 @@ def test_persistence_failure_restores_workload_and_records_failure(monkeypatch, 
     monkeypatch.setattr(runner, "compose", compose)
     with pytest.raises(RuntimeError, match="recreation failure"):
         runner.main()
-    assert ("start", "market-data", "strategy-engine") in actions
+    assert ("up", "-d", *runner.STATEFUL) in actions
     report = json.loads((tmp_path / "artifacts/persistence.json").read_text())
     assert report["passed"] is False
     assert "recreation failure" in report["error"]
 
 
-@pytest.mark.parametrize("offsets_survive", [True, False])
-def test_persistence_requires_records_offsets_dashboard_and_history(monkeypatch, tmp_path, offsets_survive):
+@pytest.mark.parametrize("reset", [None, "journal", "stream", "checkpoint"])
+def test_persistence_requires_journal_checkpoint_dashboard_and_history(monkeypatch, tmp_path, reset):
     runner = load("persistence_checks", "scripts/verify-persistence.py")
     run_id = "b" * 32
     uid = "persistence-" + run_id[:12]
-    monkeypatch.setattr(runner, "ROOT", tmp_path)
-    monkeypatch.setattr(runner, "new_report", lambda *args: {"run_id": run_id, "passed": False})
-    monkeypatch.setattr(runner, "compose_workload", lambda *args: {})
+    stub_persistence(monkeypatch, runner, tmp_path, run_id,
+                     after_journal={"journal": {"stream_id": "s", "head": {"FAKE": 1}},
+                                    "stream": {"stream_id": "new", "head": {"FAKE": 12}}}.get(reset),
+                     after_checkpoint={"accepted": 0, "streams": {"k": 0}, "open_gaps": []}
+                     if reset == "checkpoint" else None)
     monkeypatch.setattr(runner, "compose", lambda *args, **kwargs: "")
-    monkeypatch.setattr(runner, "eventually", lambda check, **kwargs: check())
-    monkeypatch.setattr(runner, "historical_sample", lambda *args: [{"value": [1, "1"]}])
-    offset_states = iter([{"ticks:0": 10}, {"ticks:0": 10 if offsets_survive else 0}])
-    monkeypatch.setattr(runner, "offsets", lambda: next(offset_states))
-    monkeypatch.setattr(runner, "kafka", lambda tool, *args, **kwargs:
-                        run_id if tool == "kafka-console-consumer" else "ok")
     requests = []
     timestamps = iter([100, 101])
 
@@ -174,13 +185,13 @@ def test_persistence_requires_records_offsets_dashboard_and_history(monkeypatch,
         return {"status": "ready", "database": "ok"}
 
     monkeypatch.setattr(runner, "http", http)
-    if offsets_survive:
+    if reset is None:
         runner.main()
     else:
-        with pytest.raises(RuntimeError, match="offsets changed"):
+        with pytest.raises(RuntimeError, match="reset"):
             runner.main()
     report = json.loads((tmp_path / "artifacts/persistence.json").read_text())
-    assert report["passed"] is offsets_survive
+    assert report["passed"] is (reset is None)
     assert any(method == "DELETE" for _, method in requests)
-    if offsets_survive:
+    if reset is None:
         assert all(report["checks"].values())

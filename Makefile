@@ -4,9 +4,8 @@
 # ==========================================================
 #
 # Workloads:
-#   - Python FastAPI market-data service
-#   - Apache Kafka (KRaft mode)
-#   - .NET strategy engine
+#   - Python FastAPI market-data service (journal + UDP multicast feed)
+#   - .NET strategy engine (multicast receiver, gap repair over HTTP)
 #   - Python API gateway
 #   - Web frontend
 #   - Reliability probe
@@ -43,7 +42,7 @@ TEMPO_CONFIG := monitoring/tempo/tempo.yaml
 # PHONY TARGETS
 # ----------------------------------------------------------
 
-.PHONY: help setup up down restart logs ps \
+.PHONY: help setup up up-pinned down restart logs ps \
 	doctor doctor-vm test validate clean \
 	agent-deps agent-run agent-smoke agent-stress \
 	agent-up agent-down \
@@ -53,7 +52,8 @@ TEMPO_CONFIG := monitoring/tempo/tempo.yaml
 	test-unit test-rules test-failures reliability-check \
 	incident test-persistence acceptance \
 	test-replay test-correctness priority2-acceptance \
-	baseline cpu-experiment readme-media
+	baseline cpu-experiment readme-media \
+	host-prep host-prep-check host-prep-lint
 
 # ==========================================================
 # HELP
@@ -68,6 +68,7 @@ help:
 	@echo "CORE LIFECYCLE"
 	@echo "  make setup        Create local credentials"
 	@echo "  make up           Build and start full platform"
+	@echo "  make up-pinned    Same, feed services on isolated CPUs (FEED_PRODUCER_CPU, FEED_RECEIVER_CPU)"
 	@echo "  make down         Stop platform (preserve volumes)"
 	@echo "  make restart      Restart existing containers"
 	@echo "  make ps           Show platform containers"
@@ -93,7 +94,7 @@ help:
 	@echo "  make test-rules   Validate Prometheus rules"
 	@echo "  make test-tracing Validate live distributed tracing"
 	@echo "  make test-failures Run failure suite"
-	@echo "  make sre-kafka-drill Broker crash drill (SRE_DRILL_ACK=local-lab)"
+	@echo "  make sre-feed-drill Feed fault drill (SRE_DRILL_ACK=local-lab, FAULT=blackout|loss|repair|producer-crash|strategy-crash)"
 	@echo "  make reliability-check Run unit and rule tests"
 	@echo ""
 	@echo "RELIABILITY / ACCEPTANCE"
@@ -120,12 +121,17 @@ help:
 	@echo "  make agent-smoke  Run agent smoke tests"
 	@echo "  make agent-stress Generate CPU scheduler load"
 	@echo ""
+	@echo "HOST PREPARATION (Ansible)"
+	@echo "  make host-prep    Kernel headers, BCC, sysctl, chrony/PTP, Docker, CPU isolation"
+	@echo "                    (inventory: infra/ansible/inventory.ini, HOST_PREP_ARGS=...)"
+	@echo "  make host-prep-check Dry run with diff"
+	@echo "  make host-prep-lint  Syntax check and ansible-lint"
+	@echo ""
 	@echo "ACCESS POINTS"
 	@echo "  Frontend   http://localhost:8082"
 	@echo "  API        http://localhost:8000"
 	@echo "  Prometheus http://localhost:9090"
 	@echo "  Grafana    Port 3000 (configured host binding)"
-	@echo "  Kafka UI   http://localhost:8081"
 	@echo "  Alloy UI   http://localhost:12345"
 	@echo "  OTLP gRPC  localhost:4317"
 	@echo "  OTLP HTTP  localhost:4318"
@@ -146,12 +152,17 @@ up: setup
 	@echo "Starting complete trading platform..."
 	$(COMPOSE) up -d --build
 
+# Producer and receiver on isolated CPUs (see docker-compose.cpu-pinned.yml).
+up-pinned: setup
+	@echo "Starting platform with feed services on isolated CPUs..."
+	$(COMPOSE) -f docker-compose.cpu-pinned.yml up -d --build
+
 down:
 	@echo "Stopping trading platform..."
 	$(COMPOSE) down
 
 # Restart running services without tearing down volumes
-# or recreating the Kafka / observability stack.
+# or recreating the observability stack.
 # Use 'make up' to apply Compose configuration changes.
 restart:
 	@echo "Restarting existing platform containers..."
@@ -203,13 +214,11 @@ validate: setup
 		echo "SKIP: shellcheck not installed"; \
 	fi
 	@echo ""
-	@echo "Checking Terraform formatting..."
-	@if command -v terraform >/dev/null 2>&1; then \
-		terraform -chdir=infra/terraform/envs/aws-managed \
-			fmt -check -recursive && \
-		echo "OK: Terraform formatting"; \
+	@echo "Checking the Ansible host playbook..."
+	@if command -v ansible-playbook >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory host-prep-lint; \
 	else \
-		echo "SKIP: terraform not installed"; \
+		echo "SKIP: ansible not installed"; \
 	fi
 
 # ==========================================================
@@ -434,15 +443,15 @@ test-correctness:
 	python3 scripts/correctness-suite.py --boundary before
 	python3 scripts/correctness-suite.py --boundary after
 
-.PHONY: sre-kafka-drill
+.PHONY: sre-feed-drill
 
-# Destructive to the local lab: crashes the broker. FAULT=pause for SIGSTOP,
-# FAULT=partition to cut clients off from a running broker, FAULT=dns to
-# block client DNS and then restart the broker.
-FAULT ?= crash
+# Destructive to the local lab. FAULT=blackout drops every feed datagram to
+# the engine; loss drops a random share; repair adds loss while gap repair is
+# cut off; producer-crash and strategy-crash SIGKILL and cold-start a service.
+FAULT ?= blackout
 
-sre-kafka-drill:
-	python3 scripts/sre-kafka-drill.py --fault $(FAULT)
+sre-feed-drill:
+	python3 scripts/sre-feed-drill.py --fault $(FAULT)
 
 priority2-acceptance: acceptance
 	@echo "Running Priority 2 acceptance..."
@@ -457,8 +466,8 @@ priority2-acceptance: acceptance
 
 # WARNING:
 # This operation deletes Compose-managed Docker volumes.
-# That includes persistent Kafka, Grafana, Prometheus,
-# Tempo, and application state.
+# That includes the producer journal, strategy state,
+# Grafana, Prometheus and Tempo.
 #
 # Regular shutdown:
 #   make down
@@ -539,3 +548,28 @@ readme-media:
 	set -a; . ./.env; set +a; \
 	$(README_MEDIA_RUN) timelapse --frames 30 --interval 6" & \
 	sleep 60; python3 scripts/failure-suite.py consumer; wait
+
+# ==========================================================
+# HOST PREPARATION (Ansible)
+# ==========================================================
+
+# Prepares remote hosts (or this one, with an inventory entry for localhost):
+# see infra/ansible/README.md. Changes kernel settings and may reboot when
+# cpu_isolation_reboot=true.
+HOST_PREP_INVENTORY ?= inventory.ini
+HOST_PREP_ARGS ?=
+ANSIBLE_DIR := infra/ansible
+
+host-prep:
+	cd $(ANSIBLE_DIR) && ansible-playbook -i $(HOST_PREP_INVENTORY) host-prep.yml $(HOST_PREP_ARGS)
+
+host-prep-check:
+	cd $(ANSIBLE_DIR) && ansible-playbook -i $(HOST_PREP_INVENTORY) host-prep.yml --check --diff $(HOST_PREP_ARGS)
+
+host-prep-lint:
+	cd $(ANSIBLE_DIR) && ansible-playbook -i inventory.example.ini --syntax-check host-prep.yml
+	@if command -v ansible-lint >/dev/null 2>&1; then \
+		cd $(ANSIBLE_DIR) && ansible-lint --profile production host-prep.yml roles; \
+	else \
+		echo "SKIP: ansible-lint not installed"; \
+	fi

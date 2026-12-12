@@ -42,3 +42,127 @@ tests:
       - eval_time: 16m
         alertname: WackerWatchSilent
         exp_alerts: []
+
+  - name: an unrepairable gap fires FeedGapRepairFailing by outcome
+    interval: 15s
+    input_series:
+      - series: 'strategy_retransmit_requests_total{outcome="ok"}'
+        values: '0+1x20'
+      - series: 'strategy_retransmit_requests_total{outcome="error"}'
+        values: '0 0 0 0+4x16'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FeedGapRepairFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              outcome: error
+            exp_annotations:
+              summary: Feed gap repair is failing (error)
+              runbook: docs/runbooks/feed-gap-repair-failing.md
+
+  - name: successful repairs alone keep FeedGapRepairFailing quiet
+    interval: 15s
+    input_series:
+      - series: 'strategy_retransmit_requests_total{outcome="ok"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FeedGapRepairFailing
+        exp_alerts: []
+
+  - name: kernel socket drops fire FeedSocketBufferOverflow
+    interval: 15s
+    input_series:
+      - series: 'strategy_feed_socket_drops_total{job="strategy-engine",instance="strategy-engine:7002"}'
+        values: '0 0 0 12 12 12'
+    alert_rule_test:
+      - eval_time: 75s
+        alertname: FeedSocketBufferOverflow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: strategy-engine
+              instance: strategy-engine:7002
+            exp_annotations:
+              summary: Feed socket is dropping datagrams (receive buffer overflow)
+              runbook: docs/runbooks/feed-gap-repair-failing.md
+
+  - name: an unsynchronized clock fires ClockUnsynchronized
+    interval: 30s
+    input_series:
+      - series: 'node_timex_sync_status{job="node-exporter",instance="node-exporter:9100"}'
+        values: '1 1 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: ClockUnsynchronized
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ClockUnsynchronized
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node-exporter
+              instance: node-exporter:9100
+            exp_annotations:
+              summary: Clock on node-exporter:9100 is not synchronized; one-way latency is untrustworthy
+              runbook: docs/operations/time-sync.md
+
+  - name: negative one-way latency fires ClockOffsetExceedsFeedLatency
+    interval: 30s
+    input_series:
+      - series: 'strategy_feed_negative_one_way_total{job="strategy-engine",instance="strategy-engine:7002"}'
+        values: '0 0 3 3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ClockOffsetExceedsFeedLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: strategy-engine
+              instance: strategy-engine:7002
+            exp_annotations:
+              summary: Feed datagrams arrive before they were sent; clock offset exceeds path latency
+              runbook: docs/operations/time-sync.md
+
+  - name: one-way latency p99 and clock error bound are recorded
+    interval: 30s
+    input_series:
+      - series: 'strategy_feed_one_way_latency_seconds_bucket{le="0.0001"}'
+        values: '0+90x10'
+      - series: 'strategy_feed_one_way_latency_seconds_bucket{le="0.001"}'
+        values: '0+100x10'
+      - series: 'strategy_feed_one_way_latency_seconds_bucket{le="+Inf"}'
+        values: '0+100x10'
+      - series: 'market_data_journal_head_sequence{job="market-data",symbol="FAKE"}'
+        values: '50x10'
+      - series: 'strategy_symbol_sequence{job="strategy-engine",symbol="FAKE"}'
+        values: '47x10'
+      - series: 'market_data_journal_head_sequence{job="market-data",symbol="FAKE2"}'
+        values: '50x6 53x4'
+      # Scrapes stop after 3 minutes (engine paused): the last value holds.
+      - series: 'strategy_symbol_sequence{job="strategy-engine",symbol="FAKE2"}'
+        values: '51x6 _x4'
+      - series: 'node_timex_maxerror_seconds{instance="a"}'
+        values: '0.0005x10'
+      - series: 'node_timex_maxerror_seconds{instance="b"}'
+        values: '0.002x10'
+    promql_expr_test:
+      # 90% within 100 us, the rest within 1 ms: p99 interpolates to 910 us.
+      - expr: round(feed:one_way_latency_seconds:p99_5m * 1e6)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 910
+      - expr: feed:sequence_lag:by_symbol
+        eval_time: 5m
+        exp_samples:
+          - labels: 'feed:sequence_lag:by_symbol{symbol="FAKE"}'
+            value: 3
+          - labels: 'feed:sequence_lag:by_symbol{symbol="FAKE2"}'
+            value: 2
+      - expr: time_sync:max_error_seconds
+        eval_time: 5m
+        exp_samples:
+          - labels: 'time_sync:max_error_seconds'
+            value: 0.002

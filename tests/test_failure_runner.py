@@ -54,6 +54,7 @@ def test_fault_restores_service_and_keeps_evidence(monkeypatch, tmp_path, fail_d
 
     monkeypatch.setattr(runner, "compose", compose)
     monkeypatch.setattr(runner, "eventually", eventually)
+    monkeypatch.setattr(runner, "repair_totals", lambda: 0)
     stub_watchdog(monkeypatch, runner)
     with pytest.raises(TimeoutError):
         runner.run("consumer")
@@ -63,9 +64,12 @@ def test_fault_restores_service_and_keeps_evidence(monkeypatch, tmp_path, fail_d
     assert evidence["error"]
 
 
-def test_broker_crash_kills_and_cold_starts_the_broker(monkeypatch, tmp_path):
+@pytest.mark.parametrize("scenario,service", [("producer-crash", "market-data"),
+                                              ("strategy-crash", "strategy-engine")])
+def test_crash_kills_and_cold_starts_the_service(monkeypatch, tmp_path, scenario, service):
     runner = load("failure_runner_crash", "scripts/failure-suite.py")
     monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "repair_totals", lambda: 0)
     actions = []
     monkeypatch.setattr(runner, "compose", lambda *args: actions.append(args))
     checks = 0
@@ -79,10 +83,10 @@ def test_broker_crash_kills_and_cold_starts_the_broker(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "eventually", eventually)
     watchdogs = stub_watchdog(monkeypatch, runner)
     with pytest.raises(TimeoutError):
-        runner.run("broker-crash")
-    assert actions == [("kill", "-s", "SIGKILL", "kafka"), ("start", "kafka")]
+        runner.run(scenario)
+    assert actions == [("kill", "-s", "SIGKILL", service), ("start", service)]
     assert watchdogs[0].cancelled
-    evidence = json.loads((tmp_path / "artifacts/fault-broker-crash.json").read_text())
+    evidence = json.loads((tmp_path / f"artifacts/fault-{scenario}.json").read_text())
     assert evidence["parameters"]["injection"] == "SIGKILL/start"
     assert evidence["watchdog_cancelled"] is True
 
@@ -101,13 +105,14 @@ def test_failed_restore_leaves_watchdog_armed(monkeypatch, tmp_path):
         eventually.calls += 1
 
     eventually.calls = 0
+    monkeypatch.setattr(runner, "repair_totals", lambda: 0)
     monkeypatch.setattr(runner, "compose", compose)
     monkeypatch.setattr(runner, "eventually", eventually)
     watchdogs = stub_watchdog(monkeypatch, runner)
     with pytest.raises(TimeoutError):
-        runner.run("broker")
+        runner.run("producer")
     assert not watchdogs[0].cancelled
-    evidence = json.loads((tmp_path / "artifacts/fault-broker.json").read_text())
+    evidence = json.loads((tmp_path / "artifacts/fault-producer.json").read_text())
     assert evidence["watchdog_left_armed"] is True
     assert evidence["restoration_error"]
 
@@ -122,67 +127,86 @@ def test_watchdog_restores_after_deadline_without_its_parent(monkeypatch, tmp_pa
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
 
-    watchdog = runner.start_watchdog("kafka", 1)
+    watchdog = runner.start_watchdog("strategy-engine", 1)
     assert os.getsid(watchdog.pid) == watchdog.pid  # own session, survives parent
     watchdog.wait(timeout=10)
-    assert calls.read_text().splitlines() == ["compose unpause kafka", "compose start kafka"]
+    assert calls.read_text().splitlines() == ["compose unpause strategy-engine", "compose start strategy-engine"]
     assert runner.cancel_watchdog(watchdog) is False
 
 
-def stub_partition(monkeypatch, runner, tmp_path, fail_on=None, brokers=1):
-    """Stub docker for broker-partition; returns the netfault calls made."""
+def stub_feed(monkeypatch, runner, tmp_path, fail_on=None, repaired=12):
+    """Stub docker and Prometheus for feed faults; returns the feedfault calls made."""
     monkeypatch.setattr(runner, "ROOT", tmp_path)
-    monkeypatch.setattr(runner, "PARTITION_SECONDS", 0)
+    monkeypatch.setattr(runner, "BLACKOUT_SECONDS", 0)
+    monkeypatch.setattr(runner, "LOSS_SECONDS", 0)
+    monkeypatch.setattr(runner, "REPAIR_OUTAGE_SECONDS", 0)
     monkeypatch.setattr(runner, "build_netfault", lambda: None)
     monkeypatch.setattr(runner, "container_id", lambda service: f"{service}-id")
-    monkeypatch.setattr(runner, "container_ips",
-                        lambda service: {"market-data": ["10.0.0.2"], "strategy-engine": ["10.0.0.3"]}[service])
-    monkeypatch.setattr(runner, "query", lambda expr: [{"value": [0, str(brokers)]}]
-                        if expr == "kafka_brokers" else [])
+    monkeypatch.setattr(runner, "container_ips", lambda service: ["10.0.0.2"])
+    monkeypatch.setattr(runner, "query", lambda expr: [])
     monkeypatch.setattr(runner, "require_fresh_progress", lambda: None)
     monkeypatch.setattr(runner, "eventually", lambda check, timeout: None)
+    monkeypatch.setattr(runner, "hold", lambda *args: None)
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(runner, "repair_totals", lambda: 0)
+    monkeypatch.setattr(runner, "repair_delta", lambda started: {"gaps": 3, "repaired_ticks": repaired})
     calls = []
-    state = {"on": False}
+    state = {"rules": 0}
 
-    def netfault(target, *args):
-        calls.append((target, *args))
+    def netfault(target, *args, tool=None):
+        calls.append((tool, target, *args))
         if args[0] == fail_on:
-            raise TimeoutError(f"netfault {fail_on} failed")
-        if args[0] == "on":
-            state["on"] = True
-        elif args[0] == "off":
-            state["on"] = False
-        return "-N MDP_PARTITION" if state["on"] else "NO_PARTITION"
+            raise TimeoutError(f"feedfault {fail_on} failed")
+        if args[0] == "off":
+            state["rules"] = 0
+        elif args[0] != "status":
+            state["rules"] += 1
+        return "-N MDP_FEEDFAULT" if state["rules"] else "NO_FEEDFAULT"
 
     monkeypatch.setattr(runner, "netfault", netfault)
     return calls
 
 
-def test_partition_drops_both_clients_then_heals(monkeypatch, tmp_path):
-    runner = load("failure_runner_partition", "scripts/failure-suite.py")
-    calls = stub_partition(monkeypatch, runner, tmp_path)
+@pytest.mark.parametrize("scenario,rules", [
+    ("feed-blackout", [("blackout", "239.192.10.1", "31001")]),
+    ("feed-loss", [("loss", "239.192.10.1", "31001", "0.3")]),
+    ("repair-outage", [("loss", "239.192.10.1", "31001", "0.5"), ("block-retransmit", "10.0.0.2", "7001")]),
+])
+def test_feed_fault_injects_heals_and_requires_repair(monkeypatch, tmp_path, scenario, rules):
+    runner = load("failure_runner_feed", "scripts/failure-suite.py")
+    calls = stub_feed(monkeypatch, runner, tmp_path)
     heals = []
 
     def start(service, deadline, heal=()):
-        heals.append(heal)
+        heals.append((service, heal))
         return FakeWatchdog()
 
     monkeypatch.setattr(runner, "start_watchdog", start)
     monkeypatch.setattr(runner, "cancel_watchdog", lambda w: True)
-    runner.run("broker-partition")
+    runner.run(scenario)
 
-    assert calls == [("kafka-id", "on", "10.0.0.2", "10.0.0.3"),
-                     ("kafka-id", "off"), ("kafka-id", "status")]
-    assert heals == [[runner.netfault_command("kafka-id", "off")]]
-    evidence = json.loads((tmp_path / "artifacts/fault-broker-partition.json").read_text())
+    target = "strategy-engine-id"
+    assert calls == [("feedfault", target, *rule) for rule in rules] + [
+        ("feedfault", target, "off"), ("feedfault", target, "status")]
+    assert heals == [("strategy-engine", [runner.netfault_command(target, "off", tool="feedfault")])]
+    evidence = json.loads((tmp_path / f"artifacts/fault-{scenario}.json").read_text())
     assert evidence["passed"] is True
-    assert evidence["broker_up_during_partition"] is True
-    assert evidence["rules_after_heal"] == "NO_PARTITION"
+    assert evidence["rules_after_heal"] == "NO_FEEDFAULT"
+    assert evidence["gap_repair"]["repaired_ticks"] == 12
 
 
-def test_partition_heals_when_detection_fails(monkeypatch, tmp_path):
-    runner = load("failure_runner_partition_fail", "scripts/failure-suite.py")
-    calls = stub_partition(monkeypatch, runner, tmp_path)
+def test_feed_fault_without_repaired_ticks_fails(monkeypatch, tmp_path):
+    runner = load("failure_runner_feed_norepair", "scripts/failure-suite.py")
+    stub_feed(monkeypatch, runner, tmp_path, repaired=0)
+    stub_watchdog(monkeypatch, runner)
+    with pytest.raises(RuntimeError, match="No ticks were repaired"):
+        runner.run("feed-blackout")
+    assert json.loads((tmp_path / "artifacts/fault-feed-blackout.json").read_text())["passed"] is False
+
+
+def test_feed_fault_heals_when_detection_fails(monkeypatch, tmp_path):
+    runner = load("failure_runner_feed_fail", "scripts/failure-suite.py")
+    calls = stub_feed(monkeypatch, runner, tmp_path)
     checks = []
 
     def eventually(check, timeout):
@@ -193,32 +217,32 @@ def test_partition_heals_when_detection_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "eventually", eventually)
     watchdogs = stub_watchdog(monkeypatch, runner)
     with pytest.raises(TimeoutError):
-        runner.run("broker-partition")
-    assert calls[-1] == ("kafka-id", "off")
+        runner.run("feed-blackout")
+    assert calls[-1] == ("feedfault", "strategy-engine-id", "off")
     assert watchdogs[0].cancelled
-    evidence = json.loads((tmp_path / "artifacts/fault-broker-partition.json").read_text())
-    assert evidence["passed"] is False
-
-
-def test_partition_with_broker_down_is_not_a_partition(monkeypatch, tmp_path):
-    runner = load("failure_runner_partition_down", "scripts/failure-suite.py")
-    calls = stub_partition(monkeypatch, runner, tmp_path, brokers=0)
-    stub_watchdog(monkeypatch, runner)
-    with pytest.raises(RuntimeError, match="not a partition"):
-        runner.run("broker-partition")
-    assert calls[-1] == ("kafka-id", "off")
+    assert json.loads((tmp_path / "artifacts/fault-feed-blackout.json").read_text())["passed"] is False
 
 
 def test_failed_heal_leaves_watchdog_armed(monkeypatch, tmp_path):
-    runner = load("failure_runner_partition_armed", "scripts/failure-suite.py")
-    stub_partition(monkeypatch, runner, tmp_path, fail_on="off")
+    runner = load("failure_runner_feed_armed", "scripts/failure-suite.py")
+    stub_feed(monkeypatch, runner, tmp_path, fail_on="off")
     watchdogs = stub_watchdog(monkeypatch, runner)
     with pytest.raises(TimeoutError):
-        runner.run("broker-partition")
+        runner.run("feed-blackout")
     assert not watchdogs[0].cancelled
-    evidence = json.loads((tmp_path / "artifacts/fault-broker-partition.json").read_text())
+    evidence = json.loads((tmp_path / "artifacts/fault-feed-blackout.json").read_text())
     assert evidence["watchdog_left_armed"] is True
     assert evidence["restoration_error"]
+
+
+def test_feed_loss_fails_if_a_gap_stays_open(monkeypatch, tmp_path):
+    runner = load("failure_runner_feed_blocked", "scripts/failure-suite.py")
+    stub_feed(monkeypatch, runner, tmp_path)
+    monkeypatch.setattr(runner, "LOSS_SECONDS", 60)
+    monkeypatch.setattr(runner, "query", lambda expr: [{"value": [0, "1"]}] if "Blocked" in expr else [])
+    stub_watchdog(monkeypatch, runner)
+    with pytest.raises(RuntimeError, match="StrategySequenceBlocked"):
+        runner.run("feed-loss")
 
 
 def test_watchdog_runs_heal_command_before_restoring(monkeypatch, tmp_path):
@@ -231,89 +255,12 @@ def test_watchdog_runs_heal_command_before_restoring(monkeypatch, tmp_path):
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
 
-    watchdog = runner.start_watchdog("kafka", 1, heal=[runner.netfault_command("kafka-id", "off")])
+    watchdog = runner.start_watchdog("strategy-engine", 1,
+                                     heal=[runner.netfault_command("engine-id", "off", tool="feedfault")])
     watchdog.wait(timeout=10)
     assert calls.read_text().splitlines() == [
-        "run --rm --network container:kafka-id --cap-add NET_ADMIN mdp-netfault off",
-        "compose unpause kafka", "compose start kafka"]
-
-
-def stub_dns(monkeypatch, runner, tmp_path, fail_hold=None):
-    """Stub docker for broker-dns; returns the ordered actions taken."""
-    monkeypatch.setattr(runner, "ROOT", tmp_path)
-    monkeypatch.setattr(runner, "build_netfault", lambda: None)
-    monkeypatch.setattr(runner, "container_id", lambda service: f"{service}-id")
-    monkeypatch.setattr(runner, "query", lambda expr: [])
-    monkeypatch.setattr(runner, "broker_accepting", lambda: True)
-    monkeypatch.setattr(runner, "require_fresh_progress", lambda: None)
-    monkeypatch.setattr(runner, "eventually", lambda check, timeout: None)
-    actions = []
-    blocked = set()
-
-    def netfault(target, *args, tool=None):
-        actions.append(("netfault", tool, target, *args))
-        if args[0] == "on":
-            blocked.add(target)
-        elif args[0] == "off":
-            blocked.discard(target)
-        return "-N MDP_DNS_BLOCK" if target in blocked else "NO_DNS_BLOCK"
-
-    def hold(seconds, condition, failure):
-        actions.append(("hold", failure))
-        if failure == fail_hold:
-            raise RuntimeError(failure)
-
-    monkeypatch.setattr(runner, "netfault", netfault)
-    monkeypatch.setattr(runner, "hold", hold)
-    monkeypatch.setattr(runner, "compose", lambda *args: actions.append(("compose", *args)))
-    return actions
-
-
-def test_dns_fault_blocks_restarts_then_restores(monkeypatch, tmp_path):
-    runner = load("failure_runner_dns", "scripts/failure-suite.py")
-    actions = stub_dns(monkeypatch, runner, tmp_path)
-    heals = []
-
-    def start(service, deadline, heal=()):
-        heals.append(heal)
-        return FakeWatchdog()
-
-    monkeypatch.setattr(runner, "start_watchdog", start)
-    monkeypatch.setattr(runner, "cancel_watchdog", lambda w: True)
-    runner.run("broker-dns")
-
-    assert actions == [
-        ("netfault", "dns-block", "market-data-id", "on"),
-        ("netfault", "dns-block", "strategy-engine-id", "on"),
-        ("hold", "Clients lost fresh data with only DNS blocked"),
-        ("compose", "restart", "kafka"),
-        ("hold", "Clients recovered while DNS was still blocked"),
-        ("netfault", "dns-block", "market-data-id", "off"),
-        ("netfault", "dns-block", "strategy-engine-id", "off"),
-        ("netfault", "dns-block", "market-data-id", "status"),
-        ("netfault", "dns-block", "strategy-engine-id", "status"),
-    ]
-    assert heals == [[runner.netfault_command(c, "off", tool="dns-block")
-                      for c in ("market-data-id", "strategy-engine-id")]]
-    evidence = json.loads((tmp_path / "artifacts/fault-broker-dns.json").read_text())
-    assert evidence["passed"] is True
-    assert evidence["rules_after_restore"] == ["NO_DNS_BLOCK", "NO_DNS_BLOCK"]
-
-
-@pytest.mark.parametrize("failure", ["Clients lost fresh data with only DNS blocked",
-                                     "Clients recovered while DNS was still blocked"])
-def test_dns_fault_restores_dns_and_broker_on_failure(monkeypatch, tmp_path, failure):
-    runner = load("failure_runner_dns_fail", "scripts/failure-suite.py")
-    actions = stub_dns(monkeypatch, runner, tmp_path, fail_hold=failure)
-    watchdogs = stub_watchdog(monkeypatch, runner)
-    with pytest.raises(RuntimeError, match=failure):
-        runner.run("broker-dns")
-    assert actions[-3:] == [("netfault", "dns-block", "market-data-id", "off"),
-                            ("netfault", "dns-block", "strategy-engine-id", "off"),
-                            ("compose", "start", "kafka")]
-    assert watchdogs[0].cancelled
-    evidence = json.loads((tmp_path / "artifacts/fault-broker-dns.json").read_text())
-    assert evidence["passed"] is False
+        "run --rm --network container:engine-id --cap-add NET_ADMIN --entrypoint feedfault mdp-netfault off",
+        "compose unpause strategy-engine", "compose start strategy-engine"]
 
 
 def test_hold_fails_as_soon_as_the_condition_breaks(monkeypatch):
@@ -324,8 +271,9 @@ def test_hold_fails_as_soon_as_the_condition_breaks(monkeypatch):
         runner.hold(60, lambda: next(results), "broke")
 
 
-def test_netfault_command_selects_dns_tool():
+def test_netfault_command_selects_tool():
     runner = load("failure_runner_netfault_cmd", "scripts/failure-suite.py")
     assert runner.netfault_command("c1", "on", tool="dns-block") == [
         "docker", "run", "--rm", "--network", "container:c1", "--cap-add", "NET_ADMIN",
         "--entrypoint", "dns-block", "mdp-netfault", "on"]
+    assert runner.netfault_command("c1", "status", tool="feedfault")[-3:] == ["feedfault", "mdp-netfault", "status"]

@@ -17,6 +17,9 @@ public sealed class SymbolState
 public sealed class StreamState
 {
     public string Symbol { get; set; } = "";
+    public string Source { get; set; } = "";
+    public string StreamId { get; set; } = "";
+    // Contiguous prefix accepted; MaxSeen beyond it means a gap awaiting retransmission.
     public long LastSequence { get; set; }
     public long MaxSeen { get; set; }
 }
@@ -24,7 +27,7 @@ public sealed class Snapshot
 {
     public Dictionary<string, SymbolState> Symbols { get; set; } = new();
     public Dictionary<string, StreamState> Streams { get; set; } = new();
-    public Dictionary<string, long> Offsets { get; set; } = new();
+    public long Received { get; set; }
     public long Accepted { get; set; }
     public long Trades { get; set; }
     public long Duplicates { get; set; }
@@ -33,10 +36,12 @@ public sealed class Snapshot
     public long Quarantined { get; set; }
     public long Stale { get; set; }
 }
-public sealed record ProcessResult(string Outcome, Tick? Tick, bool Trade, Snapshot State);
+public sealed record ProcessResult(string Outcome, Tick? Tick, bool Trade, Snapshot State, string? StreamKey = null, string? Transport = null);
 
 // One active writer; the durable transaction contains application state, event
-// ledger, offset and quarantine. An HTTP reader never sees uncommitted state.
+// ledger and quarantine. An HTTP reader never sees uncommitted state. There are
+// no transport offsets: the event ledger makes any redelivery (multicast
+// duplicate or retransmission) idempotent, and per-stream sequences find loss.
 public sealed class StateStore : IDisposable
 {
     private readonly SqliteConnection db;
@@ -57,16 +62,14 @@ public sealed class StateStore : IDisposable
                 DataSource = Path.Combine(directory, "strategy.sqlite"), Pooling = false }.ToString());
             db.Open();
             Execute(null, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;");
+            if (Scalar(null, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipts'") is not null)
+                throw new InvalidDataException("State directory was written by the Kafka-era engine; use a fresh STRATEGY_STATE_DIR");
             Execute(null, """
                 CREATE TABLE IF NOT EXISTS checkpoint(id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS receipts(topic TEXT NOT NULL, partition_id INTEGER NOT NULL,
-                    offset_id INTEGER NOT NULL, raw_hash TEXT NOT NULL, outcome TEXT NOT NULL,
-                    PRIMARY KEY(topic,partition_id,offset_id));
                 CREATE TABLE IF NOT EXISTS events(event_id TEXT PRIMARY KEY, payload_hash TEXT NOT NULL,
                     payload TEXT NOT NULL, signal TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS quarantine(topic TEXT NOT NULL, partition_id INTEGER NOT NULL,
-                    offset_id INTEGER NOT NULL, reason TEXT NOT NULL, payload TEXT NOT NULL, received_at REAL NOT NULL, message_key TEXT,
-                    PRIMARY KEY(topic,partition_id,offset_id));
+                CREATE TABLE IF NOT EXISTS quarantine(id INTEGER PRIMARY KEY AUTOINCREMENT, transport TEXT NOT NULL,
+                    reason TEXT NOT NULL, payload TEXT NOT NULL, received_at REAL NOT NULL);
                 """);
             var saved = Scalar(null, "SELECT state FROM checkpoint WHERE id=1") as string;
             state = saved is null ? new Snapshot() : JsonSerializer.Deserialize<Snapshot>(saved)
@@ -93,40 +96,57 @@ public sealed class StateStore : IDisposable
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     private static Snapshot Copy(Snapshot value) => JsonSerializer.Deserialize<Snapshot>(JsonSerializer.Serialize(value))!;
     public Snapshot Read() { lock(gate) return Copy(state); }
-    public long NextOffset(string topic, int partition)
+
+    private const int MaxQuarantinedPayload = 4096;
+    private void Quarantine(SqliteTransaction tx, Snapshot next, string transport, string reason, string payload, double now)
     {
-        lock(gate) return state.Offsets.TryGetValue($"{topic}:{partition}", out var offset) ? offset + 1 : 0;
+        next.Quarantined++;
+        Execute(tx, "INSERT INTO quarantine(transport,reason,payload,received_at) VALUES ($t,$reason,$payload,$now)",
+            ("$t", transport), ("$reason", reason),
+            ("$payload", payload.Length > MaxQuarantinedPayload ? payload[..MaxQuarantinedPayload] : payload), ("$now", now));
+    }
+    private void Checkpoint(SqliteTransaction tx, Snapshot next, Action? beforeCommit)
+    {
+        Execute(tx, "INSERT INTO checkpoint VALUES (1,$state) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
+            ("$state", JsonSerializer.Serialize(next)));
+        beforeCommit?.Invoke(); // Crash/rollback seam used by the contract tests.
+        tx.Commit();
+        state = next;
     }
 
-    public ProcessResult Process(string topic, int partition, long offset, string? key,
-        string payload, double now, Action? beforeCommit = null)
+    // A datagram whose envelope cannot be read never reaches Process.
+    public Snapshot RecordInvalid(string transport, string reason, string payload, double now)
     {
         lock(gate)
         {
-            var rawHash = Hash((key ?? "") + "\0" + payload);
             using var tx = db.BeginTransaction();
-            var prior = Scalar(tx, "SELECT raw_hash FROM receipts WHERE topic=$t AND partition_id=$p AND offset_id=$o",
-                ("$t", topic), ("$p", partition), ("$o", offset)) as string;
-            if (prior is not null)
-            {
-                if (prior != rawHash) throw new InvalidDataException("Kafka topic/offset was reused with a different payload; state must not be reused after topic recreation");
-                return new ProcessResult("offset-replay", null, false, Copy(state));
-            }
-            var offsetKey = $"{topic}:{partition}";
-            if (offset != NextOffset(topic, partition))
-                throw new InvalidDataException("Kafka offset gap: required history is missing; restore/replay into a separate state store");
             var next = Copy(state);
+            next.Received++;
+            Quarantine(tx, next, transport, reason, payload, now);
+            Checkpoint(tx, next, null);
+            return Copy(state);
+        }
+    }
+
+    public ProcessResult Process(string transport, string payload, double now, Action? beforeCommit = null)
+    {
+        lock(gate)
+        {
+            using var tx = db.BeginTransaction();
+            var next = Copy(state);
+            next.Received++;
             Tick? tick = null;
+            string? streamKey = null;
             var outcome = "accepted";
             var trade = false;
             try
             {
                 tick = JsonSerializer.Deserialize<Tick>(payload);
                 TickRules.Validate(tick, now, symbols);
-                if (key != tick!.symbol) throw new JsonException("Kafka key must equal symbol");
-                var streamKey = $"{tick.source}:{tick.stream_id}:{tick.symbol}";
+                streamKey = $"{tick!.source}:{tick.stream_id}:{tick.symbol}";
                 if (!next.Streams.TryGetValue(streamKey, out var stream))
-                    next.Streams[streamKey] = stream = new StreamState { Symbol = tick.symbol };
+                    next.Streams[streamKey] = stream = new StreamState {
+                        Symbol = tick.symbol, Source = tick.source, StreamId = tick.stream_id };
                 var symbol = next.Symbols[tick.symbol];
                 tick = tick with { price = decimal.Parse(tick.price.ToString("G29", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture) };
                 var canonical = JsonSerializer.Serialize(tick);
@@ -140,7 +160,11 @@ public sealed class StateStore : IDisposable
                 else if (tick.sequence <= stream.LastSequence) outcome = "out-of-order";
                 else if (tick.sequence != stream.LastSequence + 1)
                 {
-                    outcome = "sequence-gap"; next.Gaps++;
+                    // Not accepted and not quarantined: the tick is inside the
+                    // range the engine will fetch back by retransmission. Only
+                    // the datagram that opens a gap counts as a new gap.
+                    outcome = "sequence-gap";
+                    if (stream.MaxSeen <= stream.LastSequence) next.Gaps++;
                     stream.MaxSeen = Math.Max(stream.MaxSeen, tick.sequence);
                     symbol.Blocked = true; symbol.Signal = "BLOCKED";
                 }
@@ -164,21 +188,10 @@ public sealed class StateStore : IDisposable
                 }
             }
             catch (JsonException) { outcome = "invalid-tick"; }
-            if (outcome is not "accepted" and not "duplicate")
-            {
-                next.Quarantined++;
-                Execute(tx, "INSERT INTO quarantine VALUES ($t,$p,$o,$reason,$payload,$now,$key)",
-                    ("$t", topic), ("$p", partition), ("$o", offset), ("$reason", outcome), ("$payload", payload), ("$now", now), ("$key", key));
-            }
-            next.Offsets[offsetKey] = offset;
-            Execute(tx, "INSERT INTO receipts VALUES ($t,$p,$o,$hash,$outcome)",
-                ("$t", topic), ("$p", partition), ("$o", offset), ("$hash", rawHash), ("$outcome", outcome));
-            Execute(tx, "INSERT INTO checkpoint VALUES (1,$state) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
-                ("$state", JsonSerializer.Serialize(next)));
-            beforeCommit?.Invoke(); // Crash/rollback seam used by the contract tests.
-            tx.Commit();
-            state = next;
-            return new ProcessResult(outcome, tick, trade, Copy(state));
+            if (outcome is not "accepted" and not "duplicate" and not "sequence-gap")
+                Quarantine(tx, next, transport, outcome, payload, now);
+            Checkpoint(tx, next, beforeCommit);
+            return new ProcessResult(outcome, tick, trade, Copy(state), streamKey);
         }
     }
 
@@ -187,11 +200,11 @@ public sealed class StateStore : IDisposable
         lock(gate)
         {
             using var cmd = db.CreateCommand();
-            cmd.CommandText = "SELECT topic,partition_id,offset_id,reason,payload,received_at,message_key FROM quarantine ORDER BY received_at DESC LIMIT $n";
+            cmd.CommandText = "SELECT transport,reason,payload,received_at FROM quarantine ORDER BY id DESC LIMIT $n";
             cmd.Parameters.AddWithValue("$n", Math.Clamp(limit, 1, 100));
             using var reader = cmd.ExecuteReader(); var rows = new List<object>();
-            while(reader.Read()) rows.Add(new { topic=reader.GetString(0), partition=reader.GetInt32(1),
-                offset=reader.GetInt64(2), reason=reader.GetString(3), payload=reader.GetString(4), receivedAt=reader.GetDouble(5), key=reader.IsDBNull(6) ? null : reader.GetString(6) });
+            while(reader.Read()) rows.Add(new { transport=reader.GetString(0), reason=reader.GetString(1),
+                payload=reader.GetString(2), receivedAt=reader.GetDouble(3) });
             return rows.ToArray();
         }
     }

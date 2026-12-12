@@ -1,5 +1,7 @@
 # CPU pressure: application latency against the kernel signal
 
+> **Historical record.** This page documents the Kafka pipeline. The producer thread `md-producer` and the off-CPU method are unchanged; the Kafka sender thread no longer exists.
+
 The platform's central claim is that application metrics alone cannot explain
 a latency spike. This experiment tests that claim directly: it degrades the
 producer's CPU in two different ways and asks whether the eBPF off-CPU signal

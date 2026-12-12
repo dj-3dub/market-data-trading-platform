@@ -1,0 +1,37 @@
+---
+- name: Write the sysctl drop-in
+  ansible.builtin.template:
+    src: sysctl.conf.j2
+    dest: "{{ sysctl_tuning_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply sysctl settings
+
+- name: Apply sysctl settings now
+  ansible.builtin.meta: flush_handlers
+
+- name: Read back each setting the kernel has
+  ansible.builtin.slurp:
+    src: "/proc/sys/{{ item.key | replace('.', '/') }}"
+  loop: "{{ sysctl_tuning_settings | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: sysctl_tuning_live
+  failed_when: false
+
+- name: Require every present setting to hold its value
+  ansible.builtin.assert:
+    that: (item.content | b64decode | trim) == (item.item.value | string)
+    fail_msg: >-
+      {{ item.item.key }} is {{ item.content | b64decode | trim }}, expected {{ item.item.value }}.
+      Another sysctl.d file sorted after {{ sysctl_tuning_file | basename }} may override it.
+    quiet: true
+  loop: "{{ sysctl_tuning_live.results | selectattr('content', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+
+- name: Report settings this kernel does not have
+  ansible.builtin.debug:
+    msg: "Skipped (not in this kernel): {{ sysctl_tuning_live.results | rejectattr('content', 'defined') | map(attribute='item.key') | list }}"
+  when: sysctl_tuning_live.results | rejectattr('content', 'defined') | list | length > 0

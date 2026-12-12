@@ -1,5 +1,7 @@
 # Incident: Kafka Consumer Lag Spike
 
+> **Historical record.** This page documents the Kafka pipeline. Its equivalent today is sequence lag (`feed:sequence_lag:by_symbol`) and gap repair; see the [gap repair runbook](../runbooks/feed-gap-repair-failing.md).
+
 ## Summary
 
 A spike in Kafka consumer lag caused delayed processing of market data events, increasing end-to-end latency and risking stale data exposure.

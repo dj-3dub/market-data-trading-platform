@@ -162,6 +162,12 @@ why the service is profiled separately.
 Linux kernel headers matching the running kernel are also required — mismatched
 headers are the most common cause of a failed `BPF(text=...)` load.
 
+On a fresh Debian or Ubuntu host, the Ansible playbook
+([`infra/ansible`](../../infra/ansible/README.md), `make host-prep`) installs
+the headers for the running kernel and a metapackage for future ones, BCC and
+bpftool. It also mounts debugfs, then compiles and attaches a `sched_switch`
+probe as its last step, so a successful run means this agent will load.
+
 ## Security Model
 
 Two different postures, depending on how you run it:

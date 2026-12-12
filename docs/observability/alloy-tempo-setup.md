@@ -34,12 +34,12 @@ Grafana Tempo datasource: http://tempo:3200 (container-to-container only).
 
 ## Smoke test
 
-No traces appear until an instrumented app or OTLP-compatible generator sends them. For a real application integration, add SDKs, instrumentation, trace-context propagation through Kafka, and sampling. Export OTLP/HTTP traces to `http://alloy:4318/v1/traces`. Do not set OTEL_TRACES_EXPORTER=otlp without installing an SDK/exporter.
+No traces appear until an instrumented app or OTLP-compatible generator sends them. For a real application integration, add SDKs, instrumentation, trace-context propagation across the transport (the feed carries `traceparent` in its datagram envelope), and sampling. Export OTLP/HTTP traces to `http://alloy:4318/v1/traces`. Do not set OTEL_TRACES_EXPORTER=otlp without installing an SDK/exporter.
 
 ## Notes
 
 - Tempo storage is local and 72-hour retention; use object storage and non-root permissions for production.
 - Tempo and Alloy are kept private on the Compose network except Alloy's localhost-only ports.
 - Existing Prometheus scrapes and alerts remain untouched.
-- Avoid `docker compose down -v`: it deletes named volumes, including Kafka and observability history.
+- Avoid `docker compose down -v`: it deletes named volumes, including the producer journal, strategy state and observability history.
 - To manage the full stack with the overlay, always use both `-f` flags (or set `COMPOSE_FILE`).

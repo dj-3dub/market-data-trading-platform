@@ -1,0 +1,17 @@
+---
+cpu_isolation_enabled: true
+# CPUs taken away from the scheduler, timer ticks, RCU callbacks and IRQs, for
+# the feed receiver, producer and agent to be pinned onto (see
+# docker-compose.cpu-pinned.yml). Empty: the last cpu_isolation_count CPUs,
+# if the host has at least cpu_isolation_min_cpus. CPU 0 is never isolated.
+cpu_isolation_cpus: []
+cpu_isolation_count: 2
+cpu_isolation_min_cpus: 4
+# nohz_full and rcu_nocbs stop the scheduler tick and RCU work on the
+# isolated CPUs when a single task runs there.
+cpu_isolation_nohz_full: true
+# The kernel command line only changes at boot. false prints a reminder
+# instead of rebooting.
+cpu_isolation_reboot: false
+cpu_isolation_reboot_timeout: 600
+cpu_isolation_grub_file: /etc/default/grub.d/90-mdp-cpu-isolation.cfg

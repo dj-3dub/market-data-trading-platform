@@ -4,40 +4,44 @@ digraph TradingPlatform {
     fontname="Helvetica";
 
     node [shape=box, style=filled, fontname="Helvetica"];
+    edge [fontname="Helvetica", fontsize=10];
 
     subgraph cluster_pipeline {
         label="Trading Data Pipeline";
         color=lightblue;
 
-        MarketData [label="Market Data\n(Python Producer)", fillcolor=lightyellow];
-        Kafka [label="Kafka Broker\n(Event Stream)", fillcolor=lightpink];
-        Strategy [label="Strategy Engine\n(C# / .NET)", fillcolor=lightyellow];
+        MarketData [label="Market Data\n(Python producer)\nSQLite journal", fillcolor=lightyellow];
+        Feed [label="UDP multicast feed\n239.192.10.1:31001", shape=ellipse, fillcolor=lightpink];
+        Strategy [label="Strategy Engine\n(C# / .NET)\nSQLite checkpoint", fillcolor=lightyellow];
         API [label="API Gateway\n(FastAPI)", fillcolor=lightyellow];
-        Client [label="Client / Consumer", fillcolor=white];
+        Client [label="Client / Frontend", fillcolor=white];
 
-        MarketData -> Kafka [label="Publish\n(latency: producer)"];
-        Kafka -> Strategy [label="Consume\n(latency: lag)"];
-        Strategy -> API [label="Process\n(latency: compute)"];
-        API -> Client [label="Response\n(latency: API)"];
+        MarketData -> Feed [label="journal, then send\n(latency: producer)"];
+        Feed -> Strategy [label="receive\n(latency: one-way,\nkernel timestamp)"];
+        Strategy -> MarketData [label="gap repair\nHTTP /retransmit", style=dashed, color=firebrick, fontcolor=firebrick];
+        Strategy -> API [label="state\n(latency: compute)"];
+        API -> Client [label="response\n(latency: API)"];
     }
 
     subgraph cluster_monitoring {
         label="Observability Stack";
+        labelloc=b;
         color=lightgrey;
 
-        Prometheus [label="Prometheus\n(Metrics)", fillcolor=lightgreen];
-        Grafana [label="Grafana\n(Dashboards)", fillcolor=lightgreen];
+        Prometheus [label="Prometheus\n(metrics, alerts)", fillcolor=lightgreen];
+        Grafana [label="Grafana\n(dashboards)", fillcolor=lightgreen];
+        NodeExporter [label="node-exporter\n(clock sync: adjtimex)", fillcolor=lightgreen];
+        Agent [label="Wacker-Watch\n(eBPF off-CPU)", fillcolor=lightgreen];
     }
 
+    Clock [label="Host clock\n(chrony or PTP)", shape=note, fillcolor=lightgoldenrod];
+
     MarketData -> Prometheus [style=dashed];
-    Kafka -> Prometheus [style=dashed];
     Strategy -> Prometheus [style=dashed];
     API -> Prometheus [style=dashed];
+    NodeExporter -> Prometheus [style=dashed];
+    Agent -> Prometheus [style=dashed];
+    Clock -> NodeExporter [style=dotted];
 
-    Prometheus -> Grafana [label="Query"];
-
-    Latency [label="End-to-End Latency\n(Publish → Client)", shape=note, fillcolor=lightgoldenrod];
-
-    MarketData -> Latency [style=invis];
-    Latency -> Client [style=invis];
+    Prometheus -> Grafana [label="query"];
 }

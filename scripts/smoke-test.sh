@@ -42,13 +42,27 @@ except Exception:
 
 printf '\033[1m=== market data trading platform :: smoke test ===\033[0m\n'
 
-# ------------------------------------------------------------- 1. broker up
-info "1. Kafka accepts connections"
-if docker compose exec -T kafka \
-   kafka-broker-api-versions --bootstrap-server localhost:9092 >/dev/null 2>&1; then
-  ok "broker responds to kafka-broker-api-versions"
+# ------------------------------------------------------------- 1. feed up
+info "1. Multicast feed is joined and its journal can repair gaps"
+feed_body="$(docker compose exec -T market-data python -c \
+  'import urllib.request; print(urllib.request.urlopen("http://localhost:7001/feed", timeout=5).read().decode())' \
+  2>/dev/null || true)"
+if printf '%s' "$feed_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["stream_id"] and d["group"] and max(d["head"].values()) > 0
+' 2>/dev/null; then
+  ok "market-data journal is sequencing ticks: ${feed_body:0:160}"
 else
-  bad "broker unreachable from inside the kafka container"
+  bad "market-data /feed did not report a sequencing journal: ${feed_body:0:120}"
+fi
+membership="$(docker compose exec -T strategy-engine cat /proc/net/igmp 2>/dev/null || true)"
+# /proc/net/igmp lists groups as little-endian hex: 239.192.10.1 -> 010AC0EF.
+group_hex="$(python3 -c 'import ipaddress, os, sys; print(ipaddress.ip_address(os.environ.get("FEED_GROUP", "239.192.10.1")).packed[::-1].hex().upper())')"
+if printf '%s' "$membership" | grep -q "$group_hex"; then
+  ok "strategy-engine has joined the feed group (${group_hex} in /proc/net/igmp)"
+else
+  bad "strategy-engine is not a member of the feed group"
 fi
 
 # ------------------------------------------------------ 2. market data path
@@ -105,7 +119,8 @@ for pair in \
   "api-gateway|api_request_duration_seconds_count" \
   "market-data|market_data_.*" \
   "strategy-engine|strategy_tick_latency.*" \
-  "kafka|kafka_brokers" ; do
+  "strategy-engine|strategy_feed_one_way_latency_seconds_count" \
+  "node-exporter|node_timex_sync_status" ; do
   job="${pair%%|*}"; metric="${pair#*|}"
   n="$(prom_count "{job=\"${job}\",__name__=~\"${metric}\"}")"
   if [ "${n:-0}" -gt 0 ]; then
@@ -142,7 +157,7 @@ else
   fi
 fi
 
-# Verify newly generated ticks actually cross Kafka and reach the strategy API.
+# Verify newly generated ticks actually cross the feed and reach the strategy API.
 info "7. Live end-to-end pipeline"
 if python3 scripts/verify-pipeline.py; then
   ok "fresh ticks reach strategy; all dashboard queries return data"

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Validate live Python -> Kafka -> C# distributed tracing in Tempo."""
+"""Validate live Python -> UDP multicast -> C# distributed tracing in Tempo.
+
+The producer span's context travels in the feed datagram envelope
+(traceparent), so the consumer span must be its child in the same trace.
+"""
 
 import argparse
 import base64
@@ -101,8 +105,8 @@ def validate_trace(trace, started_ns):
                 and producer["span_id"] == consumer["parent_id"]
                 and producer["kind"] == "SPAN_KIND_PRODUCER"
                 and consumer["kind"] == "SPAN_KIND_CONSUMER"
-                and producer["attributes"].get("messaging.system") == "kafka"
-                and consumer["attributes"].get("messaging.system") == "kafka"
+                and producer["attributes"].get("messaging.system") == "mdp.multicast"
+                and consumer["attributes"].get("messaging.system") == "mdp.multicast"
                 and producer["attributes"].get("messaging.destination.name")
                 == consumer["attributes"].get("messaging.destination.name")
                 and consumer["attributes"].get("mdp.processing.outcome")
@@ -167,11 +171,11 @@ def main():
                         print("PASS fresh_consumer_span")
                         print("PASS shared_trace_id")
                         print("PASS producer_consumer_parent_relationship")
-                        print("PASS kafka_topic_correlation")
+                        print("PASS feed_group_correlation")
                         print("PASS consumer_processing_outcome")
                         print(f"TRACE_ID={trace_id}")
                         print(
-                            "KAFKA_TOPIC="
+                            "FEED_GROUP="
                             + str(producer["attributes"]["messaging.destination.name"])
                         )
                         print("PROCESSING_OUTCOME=accepted")

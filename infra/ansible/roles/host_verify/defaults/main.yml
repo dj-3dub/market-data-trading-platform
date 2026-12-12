@@ -1,0 +1,3 @@
+---
+# Compile and attach a sched_switch probe with BCC, as the agent does.
+host_verify_probe: true

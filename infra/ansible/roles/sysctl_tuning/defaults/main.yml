@@ -1,0 +1,32 @@
+---
+# Ceiling for SO_RCVBUF. The strategy engine asks for FEED_RCVBUF_BYTES
+# (4 MiB); without this the kernel silently grants the 208 KiB default and a
+# burst overflows into strategy_feed_socket_drops_total.
+sysctl_tuning_rmem_max: 16777216
+
+# Socket busy polling in microseconds (net.core.busy_poll / busy_read).
+# Trades CPU for lower receive latency; 0 leaves it off.
+sysctl_tuning_busy_poll_us: 0
+
+sysctl_tuning_settings:
+  # Multicast feed receive path
+  net.core.rmem_max: "{{ sysctl_tuning_rmem_max }}"
+  net.core.wmem_max: 16777216
+  net.core.netdev_max_backlog: 5000
+  net.ipv4.igmp_max_memberships: 64
+  # Loose reverse-path filtering. Strict mode (1) drops multicast whose
+  # source is not routed back out of the receiving interface, the classic
+  # silent feed loss on hosts with a dedicated market-data NIC.
+  net.ipv4.conf.all.rp_filter: 2
+  net.ipv4.conf.default.rp_filter: 2
+  # eBPF: JIT on, and only privileged users (the agent runs as root or with
+  # CAP_BPF) may load programs. 1 cannot be undone without a reboot.
+  net.core.bpf_jit_enable: 1
+  kernel.unprivileged_bpf_disabled: 1
+  # Latency: no page migration stalls, no swapping of hot pages, and timers
+  # stay on the CPU that armed them (needed for nohz_full to stay quiet).
+  kernel.numa_balancing: 0
+  vm.swappiness: 1
+  kernel.timer_migration: 0
+
+sysctl_tuning_file: /etc/sysctl.d/90-mdp-trading.conf

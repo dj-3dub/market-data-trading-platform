@@ -1,0 +1,16 @@
+---
+# The stack (and make agent-up) needs Docker with the Compose v2 plugin.
+docker_engine_install: true
+docker_engine_packages:
+  Debian: [docker.io, docker-compose]
+  Ubuntu: [docker.io, docker-compose-v2]
+# Users allowed to run docker without sudo (membership grants root-equivalent access).
+docker_engine_users: []
+# Written to /etc/docker/daemon.json when not empty. Docker's default bridge
+# (172.17.0.0/16) and address pools take routes over any network in those
+# ranges: if the feed or management network lives there, replies leave via
+# docker0 and the host goes silent on that network. Move Docker away, e.g.
+#   docker_engine_daemon_config:
+#     bip: 10.200.0.1/24
+#     default-address-pools: [{base: 10.201.0.0/16, size: 24}]
+docker_engine_daemon_config: {}

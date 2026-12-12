@@ -1,0 +1,3 @@
+# Managed by Ansible (infra/ansible, role cpu_isolation). Local edits are overwritten.
+# Sourced after the distribution's grub.d files; appends to their command line.
+GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} {{ cpu_isolation_cmdline }}"

@@ -1,5 +1,7 @@
 # SRE scenario: Kafka dependency failure
 
+> **Historical record.** This page documents the Kafka pipeline, which the UDP multicast feed has since replaced. The measurements and reasoning are kept as recorded. The current drill is [the feed dependency drill](feed-dependency-drill.md).
+
 ## Objective
 
 Show how the trading data lab **detects, contains, and recovers from a Kafka

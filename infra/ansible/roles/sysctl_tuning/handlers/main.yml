@@ -1,0 +1,4 @@
+---
+- name: Apply sysctl settings
+  ansible.builtin.command: sysctl -e -p {{ sysctl_tuning_file }}
+  changed_when: true

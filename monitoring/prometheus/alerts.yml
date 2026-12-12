@@ -2,7 +2,7 @@ groups:
   - name: trading-lab
     rules:
       - alert: TradingServiceDown
-        expr: up{job=~"market-data|strategy-engine|api-gateway|kafka"} == 0
+        expr: up{job=~"market-data|strategy-engine|api-gateway"} == 0
         for: 15s
         labels:
           severity: critical
@@ -15,13 +15,28 @@ groups:
           severity: warning
         annotations:
           summary: Strategy has not processed fresh market data
-      - alert: KafkaConsumerBacklog
-        expr: sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"}) > 10
-        for: 15s
+      # Gaps are normal on multicast; a gap that cannot be repaired is not.
+      # Any non-ok repair outcome means the engine keeps the symbol blocked.
+      - alert: FeedGapRepairFailing
+        expr: sum by (outcome) (increase(strategy_retransmit_requests_total{outcome!="ok"}[1m])) > 0
+        for: 30s
         labels:
           severity: warning
         annotations:
-          summary: Strategy consumer is falling behind
+          summary: 'Feed gap repair is failing ({{ $labels.outcome }})'
+          runbook: docs/runbooks/feed-gap-repair-failing.md
+
+      # The kernel dropped datagrams before the engine read them: the socket
+      # buffer is too small for the burst (net.core.rmem_max caps it) or the
+      # receiver thread is starved of CPU. Repair still recovers the ticks.
+      - alert: FeedSocketBufferOverflow
+        expr: increase(strategy_feed_socket_drops_total[5m]) > 0
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: Feed socket is dropping datagrams (receive buffer overflow)
+          runbook: docs/runbooks/feed-gap-repair-failing.md
 
       - alert: StrategySequenceBlocked
         expr: strategy_symbol_sequence_blocked == 1
@@ -31,6 +46,54 @@ groups:
         annotations:
           summary: 'Sequence recovery is required for {{ $labels.symbol }}'
           runbook: docs/operations/priority-2.md
+
+  - name: time-sync
+    rules:
+      # One-way feed latency compares two clocks. If the kernel says the
+      # clock is unsynchronized (chronyd/phc2sys not disciplining it), those
+      # numbers mean nothing across hosts.
+      - alert: ClockUnsynchronized
+        expr: node_timex_sync_status == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Clock on {{ $labels.instance }} is not synchronized; one-way latency is untrustworthy'
+          runbook: docs/operations/time-sync.md
+
+      # A datagram stamped as received before it was sent can only mean the
+      # receiver's clock is behind the sender's by more than the path delay.
+      # Never fires with sender and receiver on one host (one clock).
+      - alert: ClockOffsetExceedsFeedLatency
+        expr: increase(strategy_feed_negative_one_way_total[5m]) > 0
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: Feed datagrams arrive before they were sent; clock offset exceeds path latency
+          runbook: docs/operations/time-sync.md
+
+      # Journal head minus last accepted sequence: how far the engine is
+      # behind the producer. The engine's own gauge vanishes when it cannot
+      # be scraped (paused or down), which is exactly when lag matters, so
+      # its last value is held for 5 minutes. Clamped because the two jobs
+      # are scraped at slightly different moments.
+      - record: feed:sequence_lag:by_symbol
+        expr: |
+          clamp_min(
+            max by (symbol) (market_data_journal_head_sequence)
+            - on (symbol)
+            max by (symbol) (last_over_time(strategy_symbol_sequence[5m])),
+          0)
+
+      - record: feed:one_way_latency_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (le) (rate(strategy_feed_one_way_latency_seconds_bucket[5m])))
+
+      # Worst-case clock error the kernel reports (chrony keeps this honest;
+      # phc2sys resets it to 0). A one-way latency smaller than this bound
+      # cannot be distinguished from clock error.
+      - record: time_sync:max_error_seconds
+        expr: max(node_timex_maxerror_seconds)
 
   - name: kernel-signal
     rules:

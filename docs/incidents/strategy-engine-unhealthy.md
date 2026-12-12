@@ -27,7 +27,7 @@ Expected detection methods:
 - Dependency issue
 - Bad input handling
 - Resource starvation
-- Kafka consumer fault
+- Feed receiver fault (socket, group membership) or gap repair failing
 
 ## Investigation Steps
 1. Check container status and restart count

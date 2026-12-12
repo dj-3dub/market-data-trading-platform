@@ -2,29 +2,32 @@
 
 [![CI](https://github.com/dj-3dub/market-data-trading-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/dj-3dub/market-data-trading-platform/actions/workflows/ci.yml)
 
-A **trading systems reliability lab**: simulated market data flows through
-Kafka into a C# strategy engine, instrumented from both the **application** and
-the **Linux kernel** (eBPF). The lab focuses on running live trading systems:
-detecting stale or delayed data, surviving partial failure, recovering
-without duplicate trades, and proving each of those with evidence.
+A **trading systems reliability lab**: simulated market data flows over a
+**UDP multicast feed** into a C# strategy engine, instrumented from both the
+**application** and the **Linux kernel** (eBPF). The lab focuses on running live
+trading systems: detecting lost, stale or delayed data, repairing gaps,
+surviving partial failure, recovering without duplicate trades, and proving
+each of those with evidence.
 
 <p align="center">
   <img src="docs/images/incident-timelapse.gif" width="900"
        alt="Time-lapse of the latency dashboard while the strategy engine is paused and resumed: consumer lag climbs to 28 messages, the outage alert fires, then the backlog drains and the alert clears">
   <br>
-  <sub><b>Injected incident, real time-lapse.</b> <code>make incident</code> pauses the strategy
-  engine: Kafka lag climbs, <code>TradingServiceDown</code> fires, the engine resumes and drains
-  the backlog. Detected in 29 s, recovered in 23 s.</sub>
+  <sub><b>Injected incident, real time-lapse</b> (recorded on the earlier Kafka pipeline; <code>make readme-media</code>
+  regenerates it). <code>make incident</code> pauses the strategy engine: lag climbs, <code>TradingServiceDown</code>
+  fires, the engine resumes and drains the backlog. On the multicast feed: detected in 29 s, recovered in 25 s,
+  sequence lag 32 ticks at detection.</sub>
 </p>
 
 ## Highlights
 
 | | What was shown | Evidence |
 |---|---|---|
-| **Crash-safe pipeline** | `SIGKILL` the Kafka broker mid-stream: detected in ~24 s, recovered in ~82 s, every source sequence accepted exactly once, redelivered ticks suppressed, no BUY on stale data | [Kafka drill](docs/reliability/kafka-dependency-drill.md) |
-| **Self-restoring faults** | A detached dead-man watchdog restores the broker even if the experiment itself is `kill -9`ed | [Restoration safety](docs/reliability/kafka-dependency-drill.md#restoration-safety) |
+| **Lossy feed, exact state** | Black out the multicast feed for 30 s: stale detected in 27 s, 35 missed ticks repaired from the producer journal, every source sequence accepted exactly once, no quarantine, no BUY on the 21 ticks that arrived stale | [Feed drill](docs/reliability/feed-dependency-drill.md) |
+| **Fail closed** | Cut gap repair while dropping half the datagrams: data keeps arriving, but blocked symbols refuse to trade until every gap is repaired | [Repair outage](docs/reliability/feed-dependency-drill.md#repair-outage) |
+| **Latency with error bars** | Kernel receive timestamps (`SO_TIMESTAMPNS`) give 175 µs one-way p50 on one host; chrony's 0.8 ms error estimate shows why the same number across hosts would need PTP | [Time sync](docs/operations/time-sync.md) |
 | **Kernel vs. application signal** | Run-queue contention and CPU-limit throttling look alike in app p99; eBPF off-CPU bands tell them apart (1–10 ms waits +25% vs. waits over 50 ms appearing) | [CPU experiment](docs/performance/cpu-experiment.md) |
-| **Where latency goes** | Per-stage producer timing at 1 and 48 ticks/s: Kafka publish is ~60% of each cycle; the tail under load comes from outbox commits | [Performance baseline](docs/performance/baseline.md) |
+| **Reproducible hosts** | One Ansible playbook takes a fresh Debian/Ubuntu host to eBPF-ready: headers and BCC, sysctl tuning, chrony or PTP, isolated CPUs; tested end to end on a Debian 13 VM, idempotent | [Host prep](infra/ansible/README.md) |
 | **SLOs and alerting** | 30-day SLOs, error budgets, burn-rate alerts and promtool-tested rules | [Reliability](docs/reliability/README.md) |
 | **Silent-failure detection** | Found and fixed an eBPF map leak that silenced the kernel signal after ~4 days while still reporting `up=1`; now alerted on | [Wacker-Watch](agents/wacker-watch/README.md#silent-agent-alert) |
 
@@ -33,31 +36,35 @@ without duplicate trades, and proving each of those with evidence.
 ![Architecture](docs/architecture/trading-architecture.png)
 
 ```text
-Market data (Python) ─► Kafka ─► Strategy engine (C#/.NET 10) ─► API gateway (FastAPI) ─► Web frontend
-         │ SQLite outbox             │ SQLite checkpoint + dedup
-         └──────────── metrics + traces ─► Prometheus / Tempo ─► Grafana
-Wacker-Watch (eBPF sched_switch) ───────► off-CPU histograms ──┘
+Market data (Python) ─► UDP multicast 239.192.10.1 ─► Strategy engine (C#/.NET) ─► API gateway (FastAPI) ─► Web frontend
+   │ SQLite journal  ◄──── HTTP /retransmit (gaps) ─────┘ SQLite checkpoint + dedup
+   └──────────── metrics + traces ─► Prometheus / Tempo ─► Grafana
+Wacker-Watch (eBPF sched_switch) ─► off-CPU histograms ──┘
+node-exporter (adjtimex: chrony / PTP) ─► clock error ───┘
 ```
 
-- **Market data** publishes versioned ticks for three simulated symbols
-  through a durable SQLite outbox, so an unacknowledged tick is retried
-  exactly, never regenerated.
-- **Strategy engine** commits state, accepted event IDs and offsets in one
-  SQLite transaction before committing to Kafka. Duplicates never trade
-  twice; sequence gaps block signals until replay repairs them; stale ticks
-  never produce a BUY. No orders are placed.
+- **Market data** journals each versioned tick in SQLite, assigning its
+  sequence, then sends it once to the multicast group. A lost datagram is never
+  regenerated: the journal serves it back through `/retransmit`.
+- **Strategy engine** reads datagrams with `recvmsg`, so it also gets the
+  kernel's receive timestamp and drop count. It detects loss as a sequence gap,
+  blocks that symbol, and repairs the gap from the journal. It then commits
+  state and accepted event IDs in one SQLite transaction. Duplicates never
+  trade twice, gaps block signals until repaired, and stale ticks never
+  produce a BUY. No orders are placed.
 - **Observability**: Prometheus metrics and alerts, distributed traces across
-  the Kafka hop (Alloy + Tempo), provisioned Grafana dashboards, and an
-  optional eBPF agent for kernel scheduling behaviour.
+  the multicast hop (trace context in the datagram envelope; Alloy + Tempo),
+  provisioned Grafana dashboards, clock sync state, and an optional eBPF agent
+  for kernel scheduling behaviour.
 
 ## Dashboards
 
 All dashboards are provisioned from code in
 [`monitoring/grafana/dashboards/`](monitoring/grafana/dashboards/).
 
-**Latency & reliability**: end-to-end latency percentiles, consumer lag,
-throughput, data freshness, error and restart rates, and per-stage producer
-timing.
+**Latency & reliability**: end-to-end latency percentiles, feed gaps and
+repair, sequence lag, throughput, data freshness, error and restart rates,
+per-stage producer timing, one-way feed latency, and clock sync error.
 
 ![Latency and reliability dashboard](docs/images/dashboard-latency.png)
 
@@ -90,7 +97,9 @@ incident.
 ## Quick start
 
 Requires Docker with Compose, `make`, Python 3 and `curl`. The eBPF agent
-additionally needs a native Linux host with kernel headers (not WSL2).
+additionally needs a native Linux host with kernel headers (not WSL2). On a
+fresh Debian or Ubuntu host, [`make host-prep`](infra/ansible/README.md)
+installs all of it.
 
 ```bash
 git clone https://github.com/dj-3dub/market-data-trading-platform.git
@@ -111,7 +120,6 @@ presentation run, expected behaviour and recovery commands.
 | API gateway / docs | <http://localhost:8000> · <http://localhost:8000/docs> |
 | Grafana | <http://localhost:3000> |
 | Prometheus / alerts | <http://localhost:9090> · <http://localhost:9090/alerts> |
-| Kafka UI | <http://localhost:8081> |
 | Wacker-Watch metrics (optional) | <http://localhost:8001/metrics> |
 
 <details>
@@ -126,14 +134,15 @@ All ports bind to `127.0.0.1` and can be overridden, e.g. `WEB_PORT=8090 make up
 | `AGENT_PORT` | 8001 | Wacker-Watch metrics |
 | `PROMETHEUS_PORT` | 9090 | Prometheus |
 | `GRAFANA_PORT` | 3000 | Grafana |
-| `KAFKA_PORT` | 9092 | Kafka broker |
-| `KAFKA_UI_PORT` | 8081 | Kafka UI |
-| `KAFKA_EXPORTER_PORT` | 9308 | kafka-exporter |
 | `MARKET_DATA_PORT` | 7001 | market-data |
 
-Kafka records and offsets (KRaft metadata included), Grafana, Prometheus history (35 days)
-and the producer and strategy SQLite state live in named volumes and survive
-container recreation; `make test-persistence` verifies this. `make down`
+The feed itself publishes no port: it is the multicast group
+`FEED_GROUP:FEED_PORT` (default `239.192.10.1:31001`, TTL 1) on the Compose
+bridge.
+
+The producer journal, strategy state, Grafana and Prometheus history (35
+days) live in named volumes and survive container recreation;
+`make test-persistence` verifies this. `make down`
 stops the stack and keeps volumes. To reach the lab from another machine, use
 the SSH tunnel in the [demo guide](docs/operations/demo.md).
 </details>
@@ -146,12 +155,12 @@ Every exercise restores what it changes and writes JSON evidence under
 | Command | What it does |
 |---------|--------------|
 | `make incident` | Pause the strategy engine; verify readiness 503, firing alert, lag, then recovery |
-| `make test-failures` | Consumer, producer, broker pause and crash, restart, malformed-message and scrape-loss faults |
-| `SRE_DRILL_ACK=local-lab make sre-kafka-drill` | `SIGKILL` the broker, cold-start it, prove integrity across the fault (`FAULT=pause` for SIGSTOP, `FAULT=partition` to cut clients off from a running broker, `FAULT=dns` for a client DNS outage) |
+| `make test-failures` | Consumer and producer pause, producer and engine `SIGKILL`, restart, malformed-datagram and scrape-loss faults |
+| `SRE_DRILL_ACK=local-lab make sre-feed-drill` | Black out the feed to the engine, then prove integrity across the fault (`FAULT=loss` for random datagram loss, `FAULT=repair` for loss with gap repair cut off, `FAULT=producer-crash` / `strategy-crash` for `SIGKILL` and cold start) |
 | `make priority2-acceptance` | Deterministic replay plus isolated checkpoint-crash experiments |
 | `make baseline` | Scrape-aware 300 s latency baseline from Prometheus |
 | `make cpu-experiment` | CPU contention or CPU-limit phases against app and kernel signals (`CPU_MODE`, `CPU_LIMIT`) |
-| `make test-tracing` | Validate live distributed traces across the Kafka hop |
+| `make test-tracing` | Validate live distributed traces across the multicast hop |
 | `make test-unit` · `make test-rules` | Python and .NET unit tests; promtool tests for rules and off-CPU dashboard queries |
 
 ## Kernel signal: Wacker-Watch
@@ -173,17 +182,45 @@ spike only when compared by duration band, as in the
 compatibility and troubleshooting are in
 [`agents/wacker-watch/README.md`](agents/wacker-watch/README.md).
 
+## Time sync
+
+One-way feed latency compares the sender's clock with the receiver's. On one
+host that is one clock; across hosts the measurement error equals the clock
+offset. The stack exports the kernel's clock discipline state (chrony or PTP)
+through node-exporter, alerts when the clock is unsynchronized or a datagram
+arrives "before" it was sent, and plots latency against the clock's error
+estimate. [Time sync and one-way latency](docs/operations/time-sync.md)
+explains how to read the numbers and when PTP is required.
+
+## Host preparation (Ansible)
+
+[`infra/ansible`](infra/ansible/README.md) takes a fresh Debian or Ubuntu host
+to one that can run the eBPF agent and the feed. It installs kernel headers,
+BCC and bpftool, raises socket buffers and sets multicast-safe reverse-path
+filtering, configures chrony or PTP, installs Docker, and isolates CPUs
+(`isolcpus`, `nohz_full`, IRQ affinity) for `make up-pinned`:
+
+```bash
+cp infra/ansible/inventory.example.ini infra/ansible/inventory.ini   # add hosts
+make host-prep-check                                                  # dry run
+make host-prep HOST_PREP_ARGS="-e cpu_isolation_reboot=true"
+```
+
+The final step compiles and attaches a real `sched_switch` probe, so a
+successful run means the agent will load.
+
 ## Documentation
 
 | Area | Start here |
 |------|-----------|
-| Reliability | [SLOs and error budgets](docs/reliability/README.md) · [incident validation](docs/reliability/incident-validation.md) · [Kafka drill](docs/reliability/kafka-dependency-drill.md) |
+| Reliability | [SLOs and error budgets](docs/reliability/README.md) · [incident validation](docs/reliability/incident-validation.md) · [feed drill](docs/reliability/feed-dependency-drill.md) · [Kafka drill (historical)](docs/reliability/kafka-dependency-drill.md) |
 | Performance | [Baseline](docs/performance/baseline.md) · [CPU experiment](docs/performance/cpu-experiment.md) |
-| Operations | [Demo guide](docs/operations/demo.md) · [Priority 2 contract](docs/operations/priority-2.md) · [troubleshooting](docs/operations/troubleshooting-guide.md) · [recovery runbooks](docs/operations/recovery-runbooks.md) |
-| Incidents | [Consumer lag](docs/incidents/kafka-lag.md) · [broker outage](docs/incidents/kafka-broker-outage.md) · [service crash](docs/incidents/service-crash.md) · [latency spike](docs/incidents/latency-spike.md) · [feed runbooks](docs/runbooks/README.md) |
+| Operations | [Demo guide](docs/operations/demo.md) · [Priority 2 contract](docs/operations/priority-2.md) · [time sync](docs/operations/time-sync.md) · [troubleshooting](docs/operations/troubleshooting-guide.md) · [recovery runbooks](docs/operations/recovery-runbooks.md) |
+| Incidents | [Feed runbooks](docs/runbooks/README.md) · [gap repair failing](docs/runbooks/feed-gap-repair-failing.md) · [service crash](docs/incidents/service-crash.md) · [latency spike](docs/incidents/latency-spike.md) |
 | Architecture | [System overview](docs/architecture/system-overview.md) · [data flow](docs/architecture/data-flow.md) · [service dependencies](docs/architecture/service-dependencies.md) |
 | Tracing | [Alloy + Tempo setup](docs/observability/alloy-tempo-setup.md) |
-| Cloud | [Managed AWS environment](infra/terraform/envs/aws-managed/README.md) (Fargate, MSK, AMP, Managed Grafana) |
+| Hosts | [Ansible host preparation](infra/ansible/README.md) |
+| Cloud | [Archived AWS environment](infra/terraform/archive/aws-managed-msk/README.md) (Fargate, MSK; predates the multicast feed) |
 
 ## Project structure
 
@@ -192,15 +229,19 @@ agents/wacker-watch/   eBPF off-CPU agent (C probe + BCC userland)
 services/              market data, strategy engine, API gateway, frontend, reliability probe
 monitoring/            Prometheus rules and tests, Grafana dashboards, Alloy/Tempo
 scripts/               validation, fault injection, drills, performance and README media
-labs/                  UDP multicast feed lab with sequence-gap detection
-infra/terraform/       AWS managed environment
+contracts/             tick-v1 and feed-v1 (datagram envelope) schemas
+labs/                  standalone multicast feed-integrity lab
+infra/ansible/         host preparation: eBPF toolchain, sysctl, time sync, CPU isolation
+infra/terraform/       archived AWS environments
 docs/                  reliability, performance, operations, incidents, architecture
 ```
 
 ## Scope and limits
 
-This is a single-host lab with **one Kafka broker**: it demonstrates detection,
-restoration and data integrity, not broker failover. Prices and signals are
+This is a single-host lab with **one multicast group on a Docker bridge**: it
+demonstrates loss detection, gap repair and data integrity, not A/B feed
+arbitration, multicast routing or producer failover. Gap repair depends on
+the single producer's journal. Prices and signals are
 simulated, and no orders are executed. Measurements come from one 8 vCPU VM
 and are observations, not benchmarks; each results page lists its own
 limitations.

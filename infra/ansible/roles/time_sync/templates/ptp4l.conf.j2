@@ -1,0 +1,12 @@
+# Managed by Ansible (infra/ansible, role time_sync). Local edits are overwritten.
+[global]
+domainNumber            {{ time_sync_ptp_domain }}
+slaveOnly               1
+time_stamping           hardware
+network_transport       {{ time_sync_ptp_transport }}
+delay_mechanism         {{ time_sync_ptp_delay_mechanism }}
+# Some NICs deliver transmit timestamps late; the default (1 ms) drops them.
+tx_timestamp_timeout    10
+summary_interval        6
+
+[{{ time_sync_ptp_interface }}]

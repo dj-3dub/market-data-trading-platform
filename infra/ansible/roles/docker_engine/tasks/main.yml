@@ -1,0 +1,63 @@
+---
+- name: Install Docker and Compose
+  when: (docker_engine_install | bool)
+  block:
+    - name: Install the distribution's Docker packages
+      ansible.builtin.apt:
+        name: "{{ docker_engine_packages[ansible_facts['distribution']] }}"
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the Docker configuration directory
+      ansible.builtin.file:
+        path: /etc/docker
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: docker_engine_daemon_config | length > 0
+
+    - name: Configure the Docker daemon
+      ansible.builtin.copy:
+        content: "{{ docker_engine_daemon_config | to_nice_json }}\n"
+        dest: /etc/docker/daemon.json
+        owner: root
+        group: root
+        mode: "0644"
+      when: docker_engine_daemon_config | length > 0
+      notify: Restart Docker
+
+    - name: Apply daemon configuration
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start Docker
+      ansible.builtin.systemd_service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Check the Compose v2 plugin
+      ansible.builtin.command: docker compose version
+      register: docker_engine_compose
+      changed_when: false
+      failed_when: false
+
+    - name: Require the Compose v2 plugin
+      ansible.builtin.assert:
+        that: docker_engine_compose.rc == 0
+        fail_msg: >-
+          "docker compose" is unavailable with this distribution's packages. Install Docker from
+          download.docker.com, or set docker_engine_install=false and provide it yourself.
+        quiet: true
+
+    - name: Let operators use Docker
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: docker
+        append: true
+      # Accepts a list or a comma-separated string (-e docker_engine_users=alice,bob).
+      loop: >-
+        {{ (docker_engine_users | replace('[', '') | replace(']', '') | replace('"', '') | replace("'", '')
+            | replace(' ', '')).split(',') | reject('equalto', '') | list
+           if docker_engine_users is string else docker_engine_users }}

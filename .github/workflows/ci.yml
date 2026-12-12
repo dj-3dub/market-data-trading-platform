@@ -52,6 +52,11 @@ jobs:
       - name: Lint workflows
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
 
+      - name: Lint the Ansible host playbook
+        run: |
+          python3 -m pip install --user ansible-lint==26.11.1
+          make host-prep-lint
+
       - name: Validate JSON dashboards and provisioning
         run: |
           python3 - <<'PY'
@@ -133,7 +138,7 @@ jobs:
   # 2) Build Docker images (Python + Web)
   # -----------------------------
   build-docker:
-    name: Build agent and AWS collector images
+    name: Build agent and collector images
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -206,38 +211,6 @@ jobs:
           name: python-test-results
           path: artifacts/
 
-  # -----------------------------
-  # 4) Terraform fmt + validate (active managed AWS environment)
-  # -----------------------------
-  terraform-validate:
-    name: Terraform validate (aws-managed)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    defaults:
-      run:
-        working-directory: infra/terraform/envs/aws-managed
-
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: 1.9.0
-
-      - name: Terraform fmt (check)
-        run: terraform fmt -check
-
-      - name: Terraform validate
-        run: |
-          terraform init -backend=false
-          terraform validate
-
-      - name: Test managed AWS foundation
-        run: terraform test
-
   integration:
     name: Local lab acceptance
     runs-on: ubuntu-latest
@@ -268,10 +241,14 @@ jobs:
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           python3 scripts/failure-suite.py producer
-          python3 scripts/failure-suite.py broker
+          python3 scripts/failure-suite.py producer-crash
           python3 scripts/failure-suite.py strategy-restart
-          python3 scripts/failure-suite.py malformed-tick
+          python3 scripts/failure-suite.py strategy-crash
+          python3 scripts/failure-suite.py malformed-datagram
           python3 scripts/failure-suite.py scrape-loss
+          python3 scripts/failure-suite.py feed-blackout
+          python3 scripts/failure-suite.py feed-loss
+          python3 scripts/failure-suite.py repair-outage
       - name: Collect evidence
         if: always()
         run: python3 scripts/collect-debug-data.py

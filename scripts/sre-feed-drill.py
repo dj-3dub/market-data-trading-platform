@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Run a bounded SRE Kafka failure drill and persist consolidated evidence.
+"""Run a bounded SRE market-data feed drill and persist consolidated evidence.
 
 Run only against a disposable local Compose lab. Requires a healthy live stack.
-The underlying failure-suite restores the broker in a finally block and arms a
-detached dead-man watchdog that restores it even if the drill is killed.
+The underlying failure-suite heals the fault in a finally block and arms a
+detached dead-man watchdog that heals it even if the drill is killed.
 
 Around the fault, the drill snapshots the strategy's integrity state and proves
 that every source sequence between the snapshots was accepted exactly once:
-no gaps, reorders or quarantines, no event accepted twice (so redelivered
-ticks could not BUY twice), and no BUY on a stale tick.
+every gap the fault opened was repaired, nothing was quarantined, no event was
+accepted twice (so a redelivered tick could not BUY twice), no BUY happened on
+a stale tick, and the engine caught up with the producer's journal.
 """
 import argparse
 import json
@@ -17,52 +18,64 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
-PROM = f"http://localhost:{os.getenv('PROMETHEUS_PORT', '9090')}"
-FAULTS = {"crash": "broker-crash", "pause": "broker", "partition": "broker-partition", "dns": "broker-dns"}
-DRAIN_TIMEOUT_SECONDS = 120
-TOTALS = ("accepted", "trades", "duplicates", "outOfOrder", "gaps", "quarantined", "stale")
+FAULTS = {"blackout": "feed-blackout", "loss": "feed-loss", "repair": "repair-outage",
+          "producer-crash": "producer-crash", "strategy-crash": "strategy-crash"}
+CATCH_UP_TIMEOUT_SECONDS = 120
+# Ticks the producer may have journaled but the engine not yet received.
+IN_FLIGHT_TOLERANCE = 2
+TOTALS = ("received", "accepted", "trades", "duplicates", "outOfOrder", "gaps", "quarantined", "stale")
+
+
+def service_json(service, port, path):
+    raw = subprocess.run(
+        ["docker", "compose", "exec", "-T", service, "curl", "-fsS", "--max-time", "5",
+         f"http://localhost:{port}{path}"] if service == "strategy-engine" else
+        ["docker", "compose", "exec", "-T", service, "python", "-c",
+         f"import urllib.request; print(urllib.request.urlopen('http://localhost:{port}{path}', timeout=5).read().decode())"],
+        cwd=ROOT, check=True, capture_output=True, text=True, timeout=30,
+    ).stdout
+    return json.loads(raw)
 
 
 def integrity_snapshot():
-    raw = subprocess.run(
-        ["docker", "compose", "exec", "-T", "strategy-engine",
-         "curl", "-fsS", "--max-time", "5", "http://localhost:7002/integrity"],
-        cwd=ROOT, check=True, capture_output=True, text=True, timeout=30,
-    ).stdout
-    state = json.loads(raw)
+    state = service_json("strategy-engine", 7002, "/integrity")
     return {
         "captured_at_utc": datetime.now(timezone.utc).isoformat(),
         "totals": {key: state[key] for key in TOTALS},
-        "offsets": state["offsets"],
         "streams": {key: value["lastSequence"] for key, value in state["streams"].items()},
+        "open_gaps": sorted(key for key, value in state["streams"].items()
+                            if value["lastSequence"] < value["maxSeen"]),
         "blocked_symbols": sorted(s for s, v in state["symbols"].items() if v.get("blocked")),
     }
 
 
-def consumer_lag():
-    query = urllib.parse.urlencode({"query": 'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})'})
-    with urllib.request.urlopen(f"{PROM}/api/v1/query?{query}", timeout=10) as response:
-        result = json.load(response)["data"]["result"]
-    return float(result[0]["value"][1]) if result else None
+def journal_head():
+    feed = service_json("market-data", 7001, "/feed")
+    return {f"market-data-python:{feed['stream_id']}:{symbol}": sequence for symbol, sequence in feed["head"].items()}
 
 
-def wait_for_drain(before):
-    """Wait until the backlog is consumed and processing has moved past `before`."""
-    deadline = time.monotonic() + DRAIN_TIMEOUT_SECONDS
+def behind_journal(snapshot, head):
+    """Sequences the engine has not accepted yet, per stream the producer is writing."""
+    return {key: head[key] - snapshot["streams"].get(key, 0) for key in head}
+
+
+def wait_for_catch_up(before):
+    """Wait until every gap is repaired and the engine is level with the journal."""
+    deadline = time.monotonic() + CATCH_UP_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         after = integrity_snapshot()
-        if consumer_lag() == 0 and after["totals"]["accepted"] > before["totals"]["accepted"]:
-            return after
+        lag = behind_journal(after, journal_head())
+        if (not after["open_gaps"] and after["totals"]["accepted"] > before["totals"]["accepted"]
+                and all(0 <= behind <= IN_FLIGHT_TOLERANCE for behind in lag.values())):
+            return after, lag
         time.sleep(3)
-    raise TimeoutError("Consumer backlog did not drain after recovery")
+    raise TimeoutError("Engine did not repair its gaps and catch up with the producer journal")
 
 
-def integrity_checks(before, after):
+def integrity_checks(before, after, lag):
     """Compare snapshots taken before the fault and after recovery."""
     delta = {key: after["totals"][key] - before["totals"][key] for key in TOTALS}
     continuing = {key for key in before["streams"] if key in after["streams"]}
@@ -71,11 +84,12 @@ def integrity_checks(before, after):
     sequence_advance += sum(new_streams.values())  # a new stream starts at sequence 1
 
     checks = {
-        "no_new_gaps": delta["gaps"] == 0,
+        # Gaps are expected: they are how loss is detected. Each must close.
+        "all_gaps_repaired": not after["open_gaps"],
         # The engine counts any event behind the stream head as out-of-order
         # before checking for duplicates, so a redelivered old tick increments
-        # both counters. With no gaps and every sequence accepted once, an
-        # event behind the head can only be a redelivery.
+        # both counters. With every sequence accepted once, an event behind
+        # the head can only be a redelivery.
         "out_of_order_only_redeliveries": delta["outOfOrder"] <= delta["duplicates"],
         "no_new_quarantine": delta["quarantined"] == 0,
         "sequences_never_regress": all(after["streams"][k] >= before["streams"][k] for k in continuing),
@@ -86,6 +100,7 @@ def integrity_checks(before, after):
         # come from fresh accepted ticks.
         "no_buy_on_stale_ticks": delta["trades"] <= delta["accepted"] - delta["stale"],
         "no_blocked_symbols": not after["blocked_symbols"],
+        "caught_up_with_journal": all(0 <= behind <= IN_FLIGHT_TOLERANCE for behind in lag.values()),
     }
     return {
         "passed": all(checks.values()),
@@ -93,8 +108,10 @@ def integrity_checks(before, after):
         "delta": delta,
         "sequence_advance": sequence_advance,
         "new_streams": sorted(new_streams),
+        "gaps_opened": delta["gaps"],
         "duplicates_suppressed": delta["duplicates"],
         "redeliveries_behind_head": delta["outOfOrder"],
+        "behind_journal": lag,
     }
 
 
@@ -107,37 +124,37 @@ def run_step(steps, name, command):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--fault", choices=sorted(FAULTS), default="crash",
-                        help="crash: SIGKILL and cold start (default); pause: SIGSTOP/SIGCONT; "
-                             "partition: drop client traffic to a running broker; "
-                             "dns: block client DNS, then restart the broker")
+    parser.add_argument("--fault", choices=sorted(FAULTS), default="blackout",
+                        help="blackout: drop every datagram to the engine (default); loss: random datagram loss; "
+                             "repair: loss while the retransmission path is cut; producer-crash / strategy-crash: "
+                             "SIGKILL and cold start")
     args = parser.parse_args(argv)
     if os.environ.get("SRE_DRILL_ACK") != "local-lab":
         print("Refusing fault injection. Set SRE_DRILL_ACK=local-lab on a disposable local lab.", file=sys.stderr)
         return 2
     scenario = FAULTS[args.fault]
     steps = []
-    result = {"schema_version": 2, "scenario": "kafka-dependency-recovery", "fault": scenario,
+    result = {"schema_version": 3, "scenario": "feed-dependency-recovery", "fault": scenario,
               "started_at_utc": datetime.now(timezone.utc).isoformat(), "passed": False, "steps": steps,
-              "notes": "Single broker Compose lab; restoration, not automatic broker failover. "
+              "notes": "Single-host Compose lab; one multicast group on a Docker bridge. "
                        f"See the fault-{scenario} artifact for alert and recovery timings."}
-    output = ROOT / "artifacts" / "sre-kafka-drill.json"
+    output = ROOT / "artifacts" / "sre-feed-drill.json"
     output.parent.mkdir(exist_ok=True)
     try:
         if not run_step(steps, "baseline", [sys.executable, "scripts/verify-pipeline.py"]):
             return 1
         before = integrity_snapshot()
-        if not run_step(steps, "broker_outage", [sys.executable, "scripts/failure-suite.py", scenario]):
+        if not run_step(steps, "feed_fault", [sys.executable, "scripts/failure-suite.py", scenario]):
             return 1
         if not run_step(steps, "post_recovery_pipeline", [sys.executable, "scripts/verify-pipeline.py"]):
             return 1
 
         print("\n=== integrity_across_fault ===", flush=True)
-        after = wait_for_drain(before)
-        integrity = integrity_checks(before, after)
+        after, lag = wait_for_catch_up(before)
+        integrity = integrity_checks(before, after, lag)
         result["integrity"] = {"before": before, "after": after, **integrity}
         steps.append({"name": "integrity_across_fault", "passed": integrity["passed"]})
-        print(json.dumps({k: integrity[k] for k in ("checks", "delta", "sequence_advance")}, indent=2))
+        print(json.dumps({k: integrity[k] for k in ("checks", "delta", "sequence_advance", "behind_journal")}, indent=2))
         if not integrity["passed"]:
             return 1
 

@@ -27,6 +27,9 @@ OPTIONAL_COUNTERS = {
     "strategy_stale": "strategy_stale_ticks_total",
     "strategy_duplicates": "strategy_duplicates_total",
     "strategy_gaps": "strategy_sequence_gaps_total",
+    "strategy_feed_datagrams": "strategy_feed_datagrams_total",
+    "strategy_repaired_ticks": "strategy_retransmitted_ticks_total",
+    "strategy_socket_drops": "strategy_feed_socket_drops_total",
 }
 
 HISTOGRAMS = {
@@ -39,15 +42,27 @@ HISTOGRAMS = {
 # instrumentation). Older producer images do not export them, so a
 # missing family is reported as unavailable rather than failing the run.
 OPTIONAL_HISTOGRAMS = {
-    "producer_journal_prepare": "market_data_journal_prepare_seconds_bucket",
-    "producer_kafka_publish": "market_data_kafka_publish_seconds_bucket",
-    "producer_journal_ack": "market_data_journal_ack_seconds_bucket",
+    "producer_journal_append": "market_data_journal_append_seconds_bucket",
+    "producer_feed_send": "market_data_feed_send_seconds_bucket",
     "producer_cycle": "market_data_producer_cycle_seconds_bucket",
     "producer_wait": "market_data_producer_wait_seconds_bucket",
     "producer_wait_overshoot": "market_data_producer_wait_overshoot_seconds_bucket",
+    # Sender send() to receiver kernel stamp; compare against clock_sync below.
+    "feed_one_way": "strategy_feed_one_way_latency_seconds_bucket",
+    "feed_rx_dispatch": "strategy_feed_rx_dispatch_seconds_bucket",
+    "feed_gap_repair": "strategy_feed_gap_repair_seconds_bucket",
 }
 
-LAG_METRIC = "kafka_consumergroup_lag"
+# Journal head minus the engine's last accepted sequence, per symbol: the
+# multicast equivalent of consumer lag (recorded in alerts.yml).
+LAG_METRIC = "feed:sequence_lag:by_symbol"
+
+# Kernel clock discipline over the window (chrony or PTP via adjtimex).
+CLOCK_METRICS = {
+    "synchronized": "min(node_timex_sync_status)",
+    "max_error_seconds": "max(node_timex_maxerror_seconds)",
+    "estimated_error_seconds": "max(node_timex_estimated_error_seconds)",
+}
 
 
 def utc(timestamp):
@@ -414,10 +429,23 @@ def latency_summary(histograms):
     }
 
 
-def collect_lag(base, topic, start, end, step):
-    expression = (
-        f'{LAG_METRIC}{{topic="{topic}"}}'
-    )
+def collect_clock_sync(base, start, end, step):
+    """Worst clock state in the window; None when node-exporter is absent."""
+    result = {}
+    for name, expression in CLOCK_METRICS.items():
+        series = scrape_samples(base, expression, start, end, step)
+        values = [value for item in series.values() for _, value in item["samples"]]
+        if not values:
+            result[name] = None
+        elif name == "synchronized":
+            result[name] = min(values) == 1
+        else:
+            result[name] = max(values)
+    return result
+
+
+def collect_lag(base, start, end, step):
+    expression = LAG_METRIC
 
     series = scrape_samples(
         base, expression, start, end, step
@@ -425,7 +453,7 @@ def collect_lag(base, topic, start, end, step):
 
     if not series:
         raise RuntimeError(
-            f"Kafka lag metric unavailable: {expression}"
+            f"Feed sequence lag unavailable: {expression}"
         )
 
     # Preserve partition-level series and aggregate
@@ -434,12 +462,12 @@ def collect_lag(base, topic, start, end, step):
 
     for item in series.values():
         samples = item["samples"]
-        validate_samples(samples, "kafka_lag", step)
+        validate_samples(samples, "sequence_lag", step)
 
         for timestamp, value in samples:
             if value < 0:
                 raise RuntimeError(
-                    "Negative Kafka lag observed"
+                    "Negative sequence lag observed"
                 )
 
             totals[timestamp] = totals.get(
@@ -455,7 +483,7 @@ def collect_lag(base, topic, start, end, step):
 
     if any(s != timestamp_sets[0] for s in timestamp_sets):
         raise RuntimeError(
-            "Kafka lag partition scrape mismatch"
+            "Sequence lag symbol scrape mismatch"
         )
 
     values = [
@@ -489,7 +517,8 @@ def docker_metadata(container):
         allowed = {
             "TICK_INTERVAL_SECONDS",
             "MARKET_SYMBOLS",
-            "KAFKA_TICKS_TOPIC",
+            "FEED_GROUP",
+            "FEED_PORT",
         }
 
         environment = {}
@@ -578,10 +607,6 @@ def main():
         default="mdp-market-data",
     )
     parser.add_argument(
-        "--topic",
-        default="ticks-v2",
-    )
-    parser.add_argument(
         "--output-dir",
         default="artifacts/performance",
     )
@@ -601,7 +626,7 @@ def main():
     print("Starting performance baseline v3")
     print(f"Duration: {args.duration}s")
     print(f"Query step: {args.step}s")
-    print(f"Kafka topic: {args.topic}")
+    print(f"Feed sequence lag: {LAG_METRIC}")
 
     workload_before = docker_metadata(args.container)
 
@@ -697,11 +722,16 @@ def main():
             series=series,
         )
 
-    print("Collecting Kafka lag...")
+    print("Collecting feed sequence lag and clock sync...")
 
     lag = collect_lag(
         args.prometheus,
-        args.topic,
+        started,
+        finished,
+        args.step,
+    )
+    clock_sync = collect_clock_sync(
+        args.prometheus,
         started,
         finished,
         args.step,
@@ -753,7 +783,8 @@ def main():
         },
         "counters": counters,
         "latency": histograms,
-        "kafka_lag": lag,
+        "sequence_lag": lag,
+        "clock_sync": clock_sync,
         "unavailable_optional_metrics": unavailable_optional,
         "validation": {
             "required_metrics_present": True,
@@ -799,7 +830,8 @@ def main():
     print(json.dumps({
         "throughput": report["throughput"],
         "latency": latency_summary(histograms),
-        "kafka_lag": lag,
+        "sequence_lag": lag,
+        "clock_sync": clock_sync,
         "unavailable_optional_metrics": unavailable_optional,
         "validation": report["validation"],
     }, indent=2))

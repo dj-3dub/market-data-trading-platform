@@ -1,8 +1,11 @@
-"""Optional OTel traces for the journal-backed Kafka market-data producer.
+"""Optional OTel traces for the journal-backed multicast market-data producer.
 
-Never changes the tick payload or acknowledgement/sequence semantics.
+Never changes the tick payload or sequence semantics. The W3C trace context
+travels in the feed datagram envelope, next to (not inside) the tick.
 """
+import json
 import os
+import time
 
 from opentelemetry import propagate, trace
 from opentelemetry.sdk.resources import Resource
@@ -11,6 +14,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.trace import Status, StatusCode, SpanKind
 
+FEED_VERSION = 1
 _enabled = False
 _initialized = False
 
@@ -39,29 +43,37 @@ def configure_tracing():
     trace.set_tracer_provider(provider)
 
 
-def publish_tick_with_trace(producer, topic, tick):
-    """Preserve blocking Kafka acknowledgement and existing error propagation."""
-    if not _enabled:
-        return producer.send(topic, key=tick['symbol'], value=tick).get(timeout=5)
+def encode_datagram(tick, carrier=None):
+    """feed-v1 envelope. sent_at_ns is CLOCK_REALTIME taken just before send,
+    so its accuracy across hosts is exactly the clock sync (chrony/PTP) error."""
+    envelope = {'feed_version': FEED_VERSION, 'sent_at_ns': time.time_ns(), 'tick': tick}
+    if carrier:
+        envelope.update({key: value for key, value in carrier.items() if key in ('traceparent', 'tracestate')})
+    return json.dumps(envelope, allow_nan=False, separators=(',', ':')).encode()
 
-    tracer = trace.get_tracer('mdp.market-data.kafka-producer')
+
+def send_tick_with_trace(sock, destination, tick):
+    """Send one tick datagram; errors propagate so the caller counts them."""
+    if not _enabled:
+        return sock.sendto(encode_datagram(tick), destination)
+
+    tracer = trace.get_tracer('mdp.market-data.feed-publisher')
     with tracer.start_as_current_span(
-        'kafka publish tick', kind=SpanKind.PRODUCER,
+        'feed publish tick', kind=SpanKind.PRODUCER,
         attributes={
-            'messaging.system': 'kafka',
-            'messaging.destination.name': topic,
+            'messaging.system': 'mdp.multicast',
+            'messaging.destination.name': f'{destination[0]}:{destination[1]}',
             'messaging.operation.name': 'send',
+            'network.transport': 'udp',
             # Keep symbol only; avoid trace-per-sequence attributes/cardinality.
             'market.symbol': tick['symbol'],
         },
     ) as span:
         carrier = {}
         propagate.inject(carrier)
-        headers = [(key, value.encode('utf-8')) for key, value in carrier.items()]
         try:
-            result = producer.send(topic, key=tick['symbol'], value=tick, headers=headers).get(timeout=5)
+            return sock.sendto(encode_datagram(tick, carrier), destination)
         except Exception as exc:
             span.record_exception(exc)
             span.set_status(Status(StatusCode.ERROR, str(exc)))
             raise
-        return result

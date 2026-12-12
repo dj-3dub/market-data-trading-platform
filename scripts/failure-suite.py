@@ -20,16 +20,18 @@ PROM = f"http://localhost:{os.getenv('PROMETHEUS_PORT', '9090')}"
 
 
 WATCHDOG_DEADLINE_SECONDS = int(os.getenv("FAULT_WATCHDOG_SECONDS", "300"))
-# Hold a partition past the consumer's 45 s session timeout (the librdkafka
-# default) so the broker evicts the consumer and recovery includes a rejoin.
-PARTITION_SECONDS = int(os.getenv("PARTITION_SECONDS", "60"))
 NETFAULT_IMAGE = "mdp-netfault"
-PARTITION_CLIENTS = ("market-data", "strategy-engine")
-# DNS drill phases: how long the clients must stay fresh with DNS blocked
-# before the broker restarts, and how long they must stay cut off after the
-# broker is back, to show the failure is DNS and not the broker.
-DNS_QUIET_SECONDS = int(os.getenv("DNS_QUIET_SECONDS", "20"))
-DNS_OUTAGE_SECONDS = int(os.getenv("DNS_OUTAGE_SECONDS", "30"))
+FEED_GROUP = os.getenv("FEED_GROUP", "239.192.10.1")
+FEED_PORT = os.getenv("FEED_PORT", "31001")
+RETRANSMIT_PORT = "7001"  # market-data's HTTP port inside the Compose network
+# Long enough that every symbol produces several ticks into the fault.
+BLACKOUT_SECONDS = int(os.getenv("FEED_BLACKOUT_SECONDS", "30"))
+LOSS_SECONDS = int(os.getenv("FEED_LOSS_SECONDS", "60"))
+LOSS_PROBABILITY = os.getenv("FEED_LOSS_PROBABILITY", "0.3")
+REPAIR_OUTAGE_SECONDS = int(os.getenv("REPAIR_OUTAGE_SECONDS", "30"))
+STALE_ALERT = 'ALERTS{alertname="StaleStrategyData",alertstate="firing"}'
+BLOCKED_ALERT = 'ALERTS{alertname="StrategySequenceBlocked",alertstate="firing"}'
+REPAIR_ALERT = 'ALERTS{alertname="FeedGapRepairFailing",alertstate="firing"}'
 
 
 def compose(*args):
@@ -57,7 +59,8 @@ def container_ips(service):
 def netfault_command(target, *args, tool=None):
     """Run a netfault tool inside the target container's network namespace.
 
-    The image's entrypoint is the partition tool; pass tool="dns-block" for DNS.
+    The image's entrypoint is the partition tool; pass tool="feedfault" for
+    feed loss and repair faults, or tool="dns-block" for DNS.
     """
     entrypoint = ["--entrypoint", tool] if tool else []
     return ["docker", "run", "--rm", "--network", f"container:{target}", "--cap-add", "NET_ADMIN",
@@ -135,31 +138,31 @@ def interrupted(signum, frame):
 
 
 def run(scenario):
-    if scenario == "malformed-tick":
-        return malformed_tick()
-    if scenario == "broker-partition":
-        return broker_partition()
-    if scenario == "broker-dns":
-        return broker_dns()
-    service = {"consumer": "strategy-engine", "producer": "market-data", "broker": "kafka",
-               "broker-crash": "kafka", "strategy-restart": "strategy-engine",
-               "scrape-loss": "reliability-probe"}[scenario]
-    alert = ('ALERTS{alertname="StaleStrategyData",alertstate="firing"}' if scenario != "consumer"
-             else 'ALERTS{alertname="TradingServiceDown",job="strategy-engine",alertstate="firing"}')
-    if scenario == "strategy-restart":
+    special = {"malformed-datagram": malformed_datagram, "feed-blackout": feed_blackout,
+               "feed-loss": feed_loss, "repair-outage": repair_outage}
+    if scenario in special:
+        return special[scenario]()
+    service = {"consumer": "strategy-engine", "producer": "market-data",
+               "producer-crash": "market-data", "strategy-restart": "strategy-engine",
+               "strategy-crash": "strategy-engine", "scrape-loss": "reliability-probe"}[scenario]
+    alert = STALE_ALERT
+    if scenario in ("consumer", "strategy-restart", "strategy-crash"):
         alert = 'ALERTS{alertname="TradingServiceDown",job="strategy-engine",alertstate="firing"}'
     if scenario == "scrape-loss":
         alert = 'ALERTS{alertname="ReliabilityProbeMissing",alertstate="firing"}'
     inject, restore_action = {
         "strategy-restart": (("stop", service), "start"),
-        # SIGKILL is a real broker process crash: no clean shutdown, a cold
-        # start and log recovery, unlike pause (SIGSTOP), which keeps state.
-        "broker-crash": (("kill", "-s", "SIGKILL", service), "start"),
+        # SIGKILL is a real process crash: no clean shutdown, so a journaled
+        # tick may never be sent, and the receiver loses whatever was in its
+        # socket buffer. Both come back through gap repair.
+        "producer-crash": (("kill", "-s", "SIGKILL", service), "start"),
+        "strategy-crash": (("kill", "-s", "SIGKILL", service), "start"),
     }.get(scenario, (("pause", service), "unpause"))
-    recovery_timeout = 180 if scenario == "broker-crash" else 120
+    crash = scenario.endswith("-crash")
+    recovery_timeout = 180 if crash else 120
     report = new_report(ROOT, scenario, {
-        "injection": {"strategy-restart": "stop/start", "broker-crash": "SIGKILL/start"}.get(
-            scenario, "pause/unpause"),
+        "injection": {"strategy-restart": "stop/start"}.get(
+            scenario, "SIGKILL/start" if crash else "pause/unpause"),
         "service": service,
         "baseline_timeout_seconds": 120,
         "detection_timeout_seconds": 180 if scenario == "scrape-loss" else 60,
@@ -175,6 +178,7 @@ def run(scenario):
     watchdog = None
     try:
         eventually(lambda: request(API + "/ready")[0] == 200, 120)
+        repaired_before = repair_totals()
         watchdog = start_watchdog(service, WATCHDOG_DEADLINE_SECONDS)
         started = time.monotonic()
         # Mark before issuing the command so an interrupted command is restored too.
@@ -191,20 +195,20 @@ def run(scenario):
             report["upstream_timeout_seconds"] = time.monotonic() - request_started
             if report["upstream_timeout_seconds"] > 5:
                 raise RuntimeError("Upstream timeout exceeded the five-second request bound")
-            eventually(lambda: any(float(row["value"][1]) > 0 for row in query(
-                'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})')), 30)
-            report["observed_lag_at_detection"] = float(query(
-                'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})')[0]["value"][1])
+            # Ticks queue in the paused engine's socket buffer; the journal
+            # head keeps moving, so the sequence lag must grow.
+            eventually(lambda: scalar("sum(feed:sequence_lag:by_symbol)") > 0, 30)
+            report["observed_lag_at_detection"] = scalar("sum(feed:sequence_lag:by_symbol)")
         compose(restore_action, service)
         changed = False
         report["watchdog_cancelled"] = cancel_watchdog(watchdog)
         started = time.monotonic()
         eventually(lambda: request(API + "/ready")[0] == 200 and not query(alert), recovery_timeout)
         if scenario == "consumer":
-            eventually(lambda: any(float(row["value"][1]) <= 10 for row in query(
-                'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})')), 30)
+            eventually(lambda: scalar("sum(feed:sequence_lag:by_symbol)") <= 10, 30)
         require_fresh_progress()
         report["recovery_seconds"] = round(time.monotonic() - started, 2)
+        report["gap_repair"] = repair_delta(repaired_before)
         report["passed"] = True
     except BaseException as error:
         report["error"] = str(error)
@@ -226,6 +230,29 @@ def run(scenario):
             print(json.dumps(report))
 
 
+def scalar(expression):
+    rows = query(expression)
+    return float(rows[0]["value"][1]) if rows else 0.0
+
+
+def repair_totals():
+    """Mark the start of a window for repair_delta."""
+    return time.time()
+
+
+def repair_delta(started):
+    """Gaps opened and ticks repaired since `started`.
+
+    increase() tolerates the counter reset of a restarted engine, which a
+    plain before/after difference does not. Prometheus extrapolates to the
+    window edges, so values are rounded; the window adds two scrape
+    intervals so the last repairs are included.
+    """
+    window = f"{int(time.time() - started) + 10}s"
+    return {"gaps": round(scalar(f"sum(increase(strategy_sequence_gaps_total[{window}]))")),
+            "repaired_ticks": round(scalar(f"sum(increase(strategy_retransmitted_ticks_total[{window}]))"))}
+
+
 def require_fresh_progress():
     """Require advancing source timestamps, not just a healthy HTTP process."""
     _, state = request(API + "/strategy")
@@ -237,92 +264,6 @@ def require_fresh_progress():
         if status != 200 or state["ageSeconds"] >= 10:
             raise RuntimeError("Recovery did not remain fresh")
         previous = state["timestamp"]
-
-
-def broker_partition():
-    """Cut the producer and consumer off from a running broker.
-
-    Unlike pause or crash, the broker keeps running and stays connected to
-    its own KRaft controller and the lag exporter. Packets between it and the clients are
-    dropped, so client connections hang until their own timeouts fire.
-    """
-    alert = 'ALERTS{alertname="StaleStrategyData",alertstate="firing"}'
-    recovery_timeout = 180
-    report = new_report(ROOT, "broker-partition", {
-        "injection": "iptables DROP in the broker's network namespace",
-        "service": "kafka",
-        "partitioned_clients": list(PARTITION_CLIENTS),
-        "partition_seconds": PARTITION_SECONDS,
-        "baseline_timeout_seconds": 120,
-        "detection_timeout_seconds": 60,
-        "recovery_timeout_seconds": recovery_timeout,
-        "watchdog_deadline_seconds": WATCHDOG_DEADLINE_SECONDS,
-        "poll_interval_seconds": 2,
-        "sustained_recovery_samples": 3,
-        "timing_semantics": "Detection includes HTTP degradation and firing alert while the broker stays up; "
-                            "recovery runs from heal to alert clearance and sustained fresh progress",
-    })
-    report["workload"] = compose_workload(ROOT)
-    broker = None
-    changed = False
-    watchdog = None
-    try:
-        build_netfault()
-        eventually(lambda: request(API + "/ready")[0] == 200, 120)
-        broker = container_id("kafka")
-        peers = [ip for client in PARTITION_CLIENTS for ip in container_ips(client)]
-        report["partitioned_ips"] = peers
-        watchdog = start_watchdog("kafka", WATCHDOG_DEADLINE_SECONDS,
-                                  heal=[netfault_command(broker, "off")])
-        started = time.monotonic()
-        changed = True
-        netfault(broker, "on", *peers)
-        eventually(lambda: request(API + "/ready")[0] == 503 and bool(query(alert)), 60)
-        report["detection_seconds"] = round(time.monotonic() - started, 2)
-        # The point of a partition: the dependency is unreachable, not down.
-        report["broker_up_during_partition"] = any(
-            float(row["value"][1]) >= 1 for row in query("kafka_brokers"))
-        if not report["broker_up_during_partition"]:
-            raise RuntimeError("Broker left the cluster; this was an outage, not a partition")
-        time.sleep(max(0.0, PARTITION_SECONDS - (time.monotonic() - started)))
-        report["partition_held_seconds"] = round(time.monotonic() - started, 2)
-        netfault(broker, "off")
-        changed = False
-        report["watchdog_cancelled"] = cancel_watchdog(watchdog)
-        report["rules_after_heal"] = netfault(broker, "status")
-        if report["rules_after_heal"] != "NO_PARTITION":
-            raise RuntimeError("Partition rules remain after heal")
-        started = time.monotonic()
-        eventually(lambda: request(API + "/ready")[0] == 200 and not query(alert), recovery_timeout)
-        require_fresh_progress()
-        report["recovery_seconds"] = round(time.monotonic() - started, 2)
-        report["passed"] = True
-    except BaseException as error:
-        report["error"] = str(error)
-        raise
-    finally:
-        try:
-            if changed:
-                try:
-                    netfault(broker, "off")
-                except BaseException as restore_error:
-                    report["passed"] = False
-                    report["restoration_error"] = str(restore_error)
-                    report["watchdog_left_armed"] = watchdog is not None and watchdog.poll() is None
-                    raise
-            cancel_watchdog(watchdog)
-        finally:
-            save_report(ROOT, report, "fault-broker-partition")
-            print(json.dumps(report))
-
-
-def broker_accepting():
-    """Ask the broker directly; the exporter's kafka_brokers can lag a restart."""
-    result = subprocess.run(
-        ["docker", "compose", "exec", "-T", "kafka", "kafka-broker-api-versions",
-         "--bootstrap-server", "kafka:9092"],
-        cwd=ROOT, capture_output=True, text=True, timeout=45)
-    return result.returncode == 0
 
 
 def fresh():
@@ -339,96 +280,66 @@ def hold(seconds, condition, failure):
         time.sleep(2)
 
 
-def broker_dns():
-    """Take DNS away from the clients, then make them reconnect.
-
-    Open connections do not use DNS, so the clients must first stay fresh
-    with DNS blocked. A broker restart then forces them to reconnect, which
-    needs the advertised name kafka:9092; they must stay cut off while the
-    broker reports healthy. Restoring DNS must recover them without
-    restarting either client.
-    """
-    alert = 'ALERTS{alertname="StaleStrategyData",alertstate="firing"}'
-    recovery_timeout = 180
-    report = new_report(ROOT, "broker-dns", {
-        "injection": "drop queries to Docker's embedded DNS in each client's network namespace, "
-                     "then restart the broker",
-        "service": "kafka",
-        "dns_blocked_clients": list(PARTITION_CLIENTS),
-        "dns_quiet_seconds": DNS_QUIET_SECONDS,
-        "dns_outage_seconds": DNS_OUTAGE_SECONDS,
+def feed_fault_report(scenario, parameters):
+    report = new_report(ROOT, scenario, {
+        "service": "strategy-engine",
+        "feed": f"{FEED_GROUP}:{FEED_PORT}",
         "baseline_timeout_seconds": 120,
-        "detection_timeout_seconds": 120,
-        "recovery_timeout_seconds": recovery_timeout,
         "watchdog_deadline_seconds": WATCHDOG_DEADLINE_SECONDS,
         "poll_interval_seconds": 2,
         "sustained_recovery_samples": 3,
-        "timing_semantics": "Detection runs from the broker restart to HTTP degradation and a firing alert "
-                            "with the broker back up; recovery runs from DNS restore to alert clearance "
-                            "and sustained fresh progress",
+        **parameters,
     })
     report["workload"] = compose_workload(ROOT)
-    report["timeline_utc"] = timeline = {}
-    clients = []
-    blocked = False
+    return report
+
+
+def run_feed_fault(scenario, report, inject, observe, recovery_timeout=120, recovered_alerts=(STALE_ALERT,)):
+    """Apply feedfault rules in the engine's namespace, observe, heal, verify recovery.
+
+    The watchdog heals the rules (and restarts the engine) even if this
+    process is killed. Recovery must include fresh progress and at least
+    one repaired tick, proving the missed datagrams came back.
+    """
+    target = None
+    changed = False
     watchdog = None
-
-    def restore_dns():
-        for client in clients:
-            netfault(client, "off", tool="dns-block")
-
     try:
         build_netfault()
         eventually(lambda: request(API + "/ready")[0] == 200, 120)
-        clients = [container_id(client) for client in PARTITION_CLIENTS]
-        watchdog = start_watchdog("kafka", WATCHDOG_DEADLINE_SECONDS,
-                                  heal=[netfault_command(c, "off", tool="dns-block") for c in clients])
-        blocked = True
-        for client in clients:
-            netfault(client, "on", tool="dns-block")
-        timeline["dns_blocked"] = utc_now()
-
-        # Phase 1: DNS is not on the data path of open connections.
-        hold(DNS_QUIET_SECONDS, fresh, "Clients lost fresh data with only DNS blocked")
-        report["fresh_with_dns_blocked_seconds"] = DNS_QUIET_SECONDS
-
-        # Phase 2: force reconnects; with the broker back, only DNS stands in the way.
+        target = container_id("strategy-engine")
+        before = repair_totals()
+        watchdog = start_watchdog("strategy-engine", WATCHDOG_DEADLINE_SECONDS,
+                                  heal=[netfault_command(target, "off", tool="feedfault")])
         started = time.monotonic()
-        timeline["broker_restart"] = utc_now()
-        compose("restart", "kafka")
-        eventually(broker_accepting, 120)
-        timeline["broker_accepting"] = utc_now()
-        report["broker_back_seconds"] = round(time.monotonic() - started, 2)
-        eventually(lambda: request(API + "/ready")[0] == 503 and bool(query(alert)), 120)
-        timeline["detected"] = utc_now()
-        report["detection_seconds"] = round(time.monotonic() - started, 2)
-        hold(DNS_OUTAGE_SECONDS, lambda: broker_accepting() and not fresh(),
-             "Clients recovered while DNS was still blocked")
-        report["cut_off_with_broker_up_seconds"] = DNS_OUTAGE_SECONDS
-
-        # Phase 3: restore DNS; clients must re-resolve on their own.
-        restore_dns()
-        blocked = False
-        timeline["dns_restored"] = utc_now()
+        changed = True
+        for rule in inject:
+            netfault(target, *rule, tool="feedfault")
+        observe(started)
+        netfault(target, "off", tool="feedfault")
+        changed = False
         report["watchdog_cancelled"] = cancel_watchdog(watchdog)
-        report["rules_after_restore"] = [netfault(c, "status", tool="dns-block") for c in clients]
-        if any(rules != "NO_DNS_BLOCK" for rules in report["rules_after_restore"]):
-            raise RuntimeError("DNS block rules remain after restore")
+        report["rules_after_heal"] = netfault(target, "status", tool="feedfault")
+        if report["rules_after_heal"] != "NO_FEEDFAULT":
+            raise RuntimeError("Feed fault rules remain after heal")
         started = time.monotonic()
-        eventually(lambda: request(API + "/ready")[0] == 200 and not query(alert), recovery_timeout)
-        timeline["recovered"] = utc_now()
+        eventually(lambda: request(API + "/ready")[0] == 200
+                   and not any(query(alert) for alert in recovered_alerts), recovery_timeout)
         require_fresh_progress()
         report["recovery_seconds"] = round(time.monotonic() - started, 2)
+        time.sleep(10)  # let the last repairs reach Prometheus
+        report["gap_repair"] = repair_delta(before)
+        if report["gap_repair"]["repaired_ticks"] <= 0:
+            raise RuntimeError("No ticks were repaired; the fault did not exercise gap repair")
         report["passed"] = True
     except BaseException as error:
         report["error"] = str(error)
         raise
     finally:
         try:
-            if blocked:
+            if changed:
                 try:
-                    restore_dns()
-                    compose("start", "kafka")
+                    netfault(target, "off", tool="feedfault")
                 except BaseException as restore_error:
                     report["passed"] = False
                     report["restoration_error"] = str(restore_error)
@@ -436,44 +347,121 @@ def broker_dns():
                     raise
             cancel_watchdog(watchdog)
         finally:
-            save_report(ROOT, report, "fault-broker-dns")
+            save_report(ROOT, report, f"fault-{scenario}")
             print(json.dumps(report))
 
 
-def malformed_tick():
-    report = new_report(ROOT, "malformed-tick", {
-        "injection": "publish-invalid-payloads", "topic": "ticks-v2",
+def feed_blackout():
+    """Drop every datagram to the engine: stale is detected, the gap is repaired on heal."""
+    report = feed_fault_report("feed-blackout", {
+        "injection": "iptables DROP of all feed datagrams in the engine's network namespace",
+        "blackout_seconds": BLACKOUT_SECONDS, "detection_timeout_seconds": 60, "recovery_timeout_seconds": 120,
+        "timing_semantics": "Detection includes HTTP degradation and the stale alert; recovery runs from heal "
+                            "to alert clearance, sustained fresh progress and repaired ticks",
+    })
+
+    def observe(started):
+        eventually(lambda: request(API + "/ready")[0] == 503 and bool(query(STALE_ALERT)), 60)
+        report["detection_seconds"] = round(time.monotonic() - started, 2)
+        time.sleep(max(0.0, BLACKOUT_SECONDS - (time.monotonic() - started)))
+        report["blackout_held_seconds"] = round(time.monotonic() - started, 2)
+
+    run_feed_fault("feed-blackout", report, [("blackout", FEED_GROUP, FEED_PORT)], observe)
+
+
+def feed_loss():
+    """Random datagram loss: gaps open and close continuously; trading never runs on a hole."""
+    report = feed_fault_report("feed-loss", {
+        "injection": "iptables statistic DROP of feed datagrams in the engine's network namespace",
+        "loss_probability": float(LOSS_PROBABILITY), "loss_seconds": LOSS_SECONDS,
+        "recovery_timeout_seconds": 60,
+        "timing_semantics": "During loss, every gap must be repaired before StrategySequenceBlocked (5 s) fires",
+    })
+
+    def observe(started):
+        samples = blocked = 0
+        while time.monotonic() - started < LOSS_SECONDS:
+            if query(BLOCKED_ALERT):
+                raise RuntimeError("A gap stayed open long enough to fire StrategySequenceBlocked")
+            samples += 1
+            blocked += request(API + "/ready")[0] != 200
+            time.sleep(2)
+        report["readiness_samples"] = samples
+        report["readiness_samples_not_ready"] = blocked
+        report["gap_repair_p99_seconds"] = scalar(
+            "histogram_quantile(0.99, sum by (le) (rate(strategy_feed_gap_repair_seconds_bucket[2m])))")
+
+    run_feed_fault("feed-loss", report, [("loss", FEED_GROUP, FEED_PORT, LOSS_PROBABILITY)], observe,
+                   recovery_timeout=60, recovered_alerts=(BLOCKED_ALERT, STALE_ALERT))
+
+
+def repair_outage():
+    """Loss while the repair path is down: the engine must block, not trade on a hole."""
+    report = feed_fault_report("repair-outage", {
+        "injection": "random feed loss plus iptables DROP of TCP to market-data's retransmission port",
+        "loss_probability": 0.5, "outage_seconds": REPAIR_OUTAGE_SECONDS,
+        "detection_timeout_seconds": 120, "recovery_timeout_seconds": 120,
+        "timing_semantics": "Detection includes readiness 503 with StrategySequenceBlocked and FeedGapRepairFailing "
+                            "firing while datagrams still arrive; recovery runs from heal to alert clearance, "
+                            "sustained fresh progress and repaired ticks",
+    })
+    report["repair_server_ips"] = container_ips("market-data")
+
+    def observe(started):
+        eventually(lambda: request(API + "/ready")[0] == 503 and bool(query(BLOCKED_ALERT))
+                   and bool(query(REPAIR_ALERT)), 120)
+        report["detection_seconds"] = round(time.monotonic() - started, 2)
+        hold(REPAIR_OUTAGE_SECONDS, lambda: request(API + "/ready")[0] == 503,
+             "Engine became ready while gaps could not be repaired")
+        report["blocked_held_seconds"] = REPAIR_OUTAGE_SECONDS
+
+    rules = [("loss", FEED_GROUP, FEED_PORT, "0.5")]
+    rules += [("block-retransmit", ip, RETRANSMIT_PORT) for ip in report["repair_server_ips"]]
+    # FeedGapRepairFailing looks back over one minute by design, so it is
+    # not part of the recovery criterion; its firing is part of detection.
+    run_feed_fault("repair-outage", report, rules, observe,
+                   recovered_alerts=(BLOCKED_ALERT, STALE_ALERT))
+
+
+def malformed_datagram():
+    report = new_report(ROOT, "malformed-datagram", {
+        "injection": "send-invalid-datagrams", "feed": f"{FEED_GROUP}:{FEED_PORT}",
         "payloads": ["not-json", "null"], "expected_new_errors": 2,
         "baseline_timeout_seconds": 120, "detection_timeout_seconds": 30,
         "poll_interval_seconds": 2,
     })
     report["workload"] = compose_workload(ROOT)
+    sender = ("import socket, sys\n"
+              "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+              "s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)\n"
+              "for payload in (b'not-json', b'null'):\n"
+              "    s.sendto(payload, (sys.argv[1], int(sys.argv[2])))\n")
     try:
         eventually(lambda: request(API + "/ready")[0] == 200, 120)
-        before_errors = float(query("sum(strategy_errors_total)")[0]["value"][1])
+        before_errors = scalar("sum(strategy_errors_total)")
         _, state = request(API + "/strategy")
         before_timestamp = state["timestamp"]
-        subprocess.run(["docker", "compose", "exec", "-T", "kafka", "kafka-console-producer",
-                        "--bootstrap-server", "kafka:9092", "--topic", "ticks-v2"],
-                       input="not-json\nnull\n", text=True, cwd=ROOT, check=True, timeout=30)
-        eventually(lambda: float(query("sum(strategy_errors_total)")[0]["value"][1]) >= before_errors + 2, 30)
+        subprocess.run(["docker", "compose", "exec", "-T", "market-data", "python", "-c", sender,
+                        FEED_GROUP, FEED_PORT], cwd=ROOT, check=True, timeout=30)
+        eventually(lambda: scalar("sum(strategy_errors_total)") >= before_errors + 2, 30)
         eventually(lambda: request(API + "/strategy")[1]["timestamp"] > before_timestamp, 30)
         report["passed"] = True
     except BaseException as error:
         report["error"] = str(error)
         raise
     finally:
-        save_report(ROOT, report, "fault-malformed-tick")
+        save_report(ROOT, report, "fault-malformed-datagram")
         print(json.dumps(report))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    # broker-partition and broker-dns need the netfault helper image, so they
-    # run on their own (make sre-kafka-drill FAULT=partition or FAULT=dns),
-    # not with "all".
-    scenarios = ["consumer", "producer", "broker", "broker-crash", "strategy-restart", "malformed-tick", "scrape-loss"]
-    parser.add_argument("scenario", choices=[*scenarios, "broker-partition", "broker-dns", "all"])
+    # Feed faults need the netfault helper image, so they run on their own
+    # (make sre-feed-drill FAULT=...), not with "all".
+    scenarios = ["consumer", "producer", "producer-crash", "strategy-restart", "strategy-crash",
+                 "malformed-datagram", "scrape-loss"]
+    feed_faults = ["feed-blackout", "feed-loss", "repair-outage"]
+    parser.add_argument("scenario", choices=[*scenarios, *feed_faults, "all"])
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)

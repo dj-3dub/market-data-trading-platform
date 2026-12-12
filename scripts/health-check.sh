@@ -18,8 +18,6 @@ API_PORT="${API_PORT:-8000}"
 WEB_PORT="${WEB_PORT:-8082}"
 GRAFANA_PORT="${GRAFANA_PORT:-3000}"
 PROMETHEUS_PORT="${PROMETHEUS_PORT:-9090}"
-KAFKA_UI_PORT="${KAFKA_UI_PORT:-8081}"
-KAFKA_EXPORTER_PORT="${KAFKA_EXPORTER_PORT:-9308}"
 AGENT_PORT="${AGENT_PORT:-8001}"
 GRAFANA_USER="${GRAFANA_USER:-admin}"
 GRAFANA_PASS="$(python3 scripts/local_config.py --grafana-password)" || exit 2
@@ -52,8 +50,8 @@ section "Containers"
 if ! docker compose ps >/dev/null 2>&1; then
   record FAIL "docker compose" "cannot talk to Docker - is the daemon running?"
 else
-  for svc in kafka market-data strategy-engine api-gateway \
-             web-frontend prometheus grafana kafka-exporter kafka-ui; do
+  for svc in market-data strategy-engine api-gateway \
+             web-frontend prometheus grafana node-exporter; do
     # -a so a stopped container is reported as stopped, not as missing
     cid="$(docker compose ps -aq "$svc" 2>/dev/null || true)"
     if [ -z "$cid" ]; then
@@ -91,8 +89,6 @@ for entry in \
   "api-gateway|http://localhost:${API_PORT}/health|health endpoint" \
   "pipeline readiness|http://localhost:${API_PORT}/ready|fresh upstream data" \
   "api-gateway/metrics|http://localhost:${API_PORT}/metrics|prometheus exposition" \
-  "kafka-ui|http://localhost:${KAFKA_UI_PORT}|broker UI" \
-  "kafka-exporter|http://localhost:${KAFKA_EXPORTER_PORT}/metrics|broker metrics" \
   "prometheus|http://localhost:${PROMETHEUS_PORT}/-/ready|scrape readiness" \
   "grafana|http://localhost:${GRAFANA_PORT}/api/health|grafana health" ; do
   name="${entry%%|*}"; rest="${entry#*|}"
@@ -139,7 +135,7 @@ try:
 except Exception:
     print("targets API\tPrometheus\tinvalid\tMalformed targets response")
     sys.exit(0)
-required = {"prometheus", "market-data", "strategy-engine", "api-gateway", "kafka", "reliability-probe"}
+required = {"prometheus", "market-data", "strategy-engine", "api-gateway", "node-exporter", "reliability-probe"}
 found = {t["labels"].get("job") for t in data}
 for job in sorted(required - found):
     print(f"{job}\tPrometheus\tmissing\tRequired scrape job absent")

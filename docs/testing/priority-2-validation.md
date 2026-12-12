@@ -1,5 +1,7 @@
 # Priority 2 implementation validation
 
+> **Historical record.** This page documents the Kafka-based pipeline as it was on that date. The fixture now replays as multicast deliveries (Received 13, Quarantined 3: a sequence gap is repaired, not quarantined); see [Priority 2](../operations/priority-2.md).
+
 Validated in the development environment on 2026-10-09:
 
 - Python unit suite: 30 tests passed.

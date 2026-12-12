@@ -1,0 +1,37 @@
+---
+# The definitive check: headers, clang, BCC, debugfs and privileges together.
+- name: Compile and attach a sched_switch probe
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        from bcc import BPF
+        probe = BPF(text="TRACEPOINT_PROBE(sched, sched_switch) { return 0; }")
+        print("sched_switch probe compiled and attached")
+        probe.cleanup()
+  register: host_verify_probe_result
+  changed_when: false
+  when: (host_verify_probe | bool)
+
+- name: Collect the prepared state
+  ansible.builtin.shell: |
+    set -euo pipefail
+    echo "kernel        $(uname -r)"
+    echo "rmem_max      $(cat /proc/sys/net/core/rmem_max)"
+    echo "rp_filter     $(cat /proc/sys/net/ipv4/conf/all/rp_filter)"
+    echo "isolated CPUs $(cat /sys/devices/system/cpu/isolated)"
+    echo "nohz_full     $(cat /sys/devices/system/cpu/nohz_full 2>/dev/null || echo n/a)"
+    echo "clock synced  $(timedatectl show --property=NTPSynchronized --value)"
+    if command -v chronyc >/dev/null && systemctl is-active --quiet chrony; then
+      chronyc -n tracking | grep -E '^(Reference ID|System time|Root delay|Root dispersion)'
+    fi
+    if command -v docker >/dev/null; then echo "docker        $(docker compose version --short 2>/dev/null)"; fi
+  args:
+    executable: /bin/bash
+  register: host_verify_state
+  changed_when: false
+
+- name: Report the prepared host
+  ansible.builtin.debug:
+    msg: "{{ (host_verify_probe_result.stdout_lines | default([])) + host_verify_state.stdout_lines }}"

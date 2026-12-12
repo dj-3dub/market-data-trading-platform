@@ -1,5 +1,7 @@
 # Priority 1 validation record
 
+> **Historical record.** This page documents the Kafka-based pipeline as it was on that date. Current validation commands are in the [demo guide](demo.md).
+
 Validation performed against the updated source on 2026-10-08.
 
 | Check | Result |

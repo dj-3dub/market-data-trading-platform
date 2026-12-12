@@ -103,11 +103,11 @@
               },
               {
                 "color": "yellow",
-                "value": 100
+                "value": 0.1
               },
               {
                 "color": "red",
-                "value": 1000
+                "value": 1
               }
             ]
           },
@@ -135,13 +135,34 @@
       },
       "targets": [
         {
-          "expr": "sum(kafka_consumergroup_lag{consumergroup=\"strategy-engine-v2\"})",
-          "legendFormat": "{{consumer_group}}",
+          "expr": "sum(feed:sequence_lag:by_symbol)",
+          "legendFormat": "sequence lag (ticks behind journal)",
+          "refId": "E"
+        },
+        {
+          "expr": "sum(rate(strategy_sequence_gaps_total[5m]))",
+          "legendFormat": "gaps opened / s",
           "refId": "A"
+        },
+        {
+          "expr": "sum(rate(strategy_retransmitted_ticks_total[5m]))",
+          "legendFormat": "ticks repaired / s",
+          "refId": "B"
+        },
+        {
+          "expr": "sum(rate(strategy_feed_socket_drops_total[5m]))",
+          "legendFormat": "kernel socket drops / s",
+          "refId": "C"
+        },
+        {
+          "expr": "sum(rate(strategy_retransmit_requests_total{outcome!=\"ok\"}[5m])) or vector(0)",
+          "legendFormat": "failed repairs / s",
+          "refId": "D"
         }
       ],
-      "title": "Kafka Consumer Lag",
-      "type": "timeseries"
+      "title": "Feed Gaps and Repair",
+      "type": "timeseries",
+      "description": "Sequence lag is the producer journal head minus the engine's last accepted sequence (the multicast equivalent of consumer lag). Multicast loss is detected as sequence gaps and repaired over HTTP from the producer journal. Kernel drops are datagrams lost to a full socket receive buffer (SO_RXQ_OVFL)."
     },
     {
       "datasource": {
@@ -175,13 +196,18 @@
       "targets": [
         {
           "expr": "sum(rate(market_data_messages_published_total[5m]))",
-          "legendFormat": "published msgs/sec",
+          "legendFormat": "sent on feed",
           "refId": "A"
         },
         {
-          "expr": "sum(rate(strategy_ticks_total[5m]))",
-          "legendFormat": "processed msgs/sec",
+          "expr": "sum(rate(strategy_feed_datagrams_total[5m]))",
+          "legendFormat": "datagrams received",
           "refId": "B"
+        },
+        {
+          "expr": "sum(rate(strategy_ticks_total[5m]))",
+          "legendFormat": "ticks accepted",
+          "refId": "C"
         }
       ],
       "title": "Message Throughput",
@@ -527,29 +553,24 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(market_data_journal_prepare_seconds_bucket[5m])) by (le))",
-          "legendFormat": "journal prepare p95",
+          "expr": "histogram_quantile(0.95, sum(rate(market_data_journal_append_seconds_bucket[5m])) by (le))",
+          "legendFormat": "journal append p95",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(market_data_kafka_publish_seconds_bucket[5m])) by (le))",
-          "legendFormat": "kafka publish p95",
+          "expr": "histogram_quantile(0.95, sum(rate(market_data_feed_send_seconds_bucket[5m])) by (le))",
+          "legendFormat": "multicast send p95",
           "refId": "B"
-        },
-        {
-          "expr": "histogram_quantile(0.95, sum(rate(market_data_journal_ack_seconds_bucket[5m])) by (le))",
-          "legendFormat": "journal ack p95",
-          "refId": "C"
         },
         {
           "expr": "histogram_quantile(0.95, sum(rate(market_data_producer_cycle_seconds_bucket[5m])) by (le))",
           "legendFormat": "cycle p95",
-          "refId": "D"
+          "refId": "C"
         }
       ],
       "title": "Producer Stage Latency (p95)",
       "type": "timeseries",
-      "description": "Per-stage producer durations: durable journal prepare, synchronous Kafka publish, journal acknowledgment, and the full cycle excluding the configured wait."
+      "description": "Per-stage producer durations: the durable journal commit that assigns the sequence, the multicast sendto(), and the full cycle excluding the configured wait."
     },
     {
       "datasource": {
@@ -612,6 +633,162 @@
       "title": "Producer Timer Overshoot",
       "type": "timeseries",
       "description": "How late the producer wakes after its configured TICK_INTERVAL_SECONDS wait. Growth here points at scheduling delay on the host; compare with the off-CPU dashboard."
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.001
+              },
+              {
+                "color": "red",
+                "value": 0.01
+              }
+            ]
+          },
+          "unit": "s",
+          "custom": {
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "id": 11,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum(rate(strategy_feed_one_way_latency_seconds_bucket[5m])) by (le))",
+          "legendFormat": "wire p50",
+          "refId": "A"
+        },
+        {
+          "expr": "feed:one_way_latency_seconds:p99_5m",
+          "legendFormat": "wire p99",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(strategy_feed_rx_dispatch_seconds_bucket[5m])) by (le))",
+          "legendFormat": "kernel to userspace p99",
+          "refId": "C"
+        },
+        {
+          "expr": "max(node_timex_estimated_error_seconds)",
+          "legendFormat": "clock estimated error",
+          "refId": "D"
+        }
+      ],
+      "title": "Feed One-Way Latency (kernel timestamps)",
+      "type": "timeseries",
+      "description": "Wire: sender CLOCK_REALTIME at send() to the receiver's SO_TIMESTAMPNS kernel stamp. Across hosts this compares two clocks, so read it against the clock error bound panel: a latency below that bound is indistinguishable from clock error. Dispatch: kernel stamp to userspace receive on one clock. Log scale: the clock error line is usually orders of magnitude above the wire latency on NTP."
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.0001
+              },
+              {
+                "color": "red",
+                "value": 0.001
+              }
+            ]
+          },
+          "unit": "s",
+          "custom": {
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "id": 12,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "max(node_timex_maxerror_seconds)",
+          "legendFormat": "max error",
+          "refId": "A"
+        },
+        {
+          "expr": "max(node_timex_estimated_error_seconds)",
+          "legendFormat": "estimated error",
+          "refId": "B"
+        },
+        {
+          "expr": "max(abs(node_timex_offset_seconds))",
+          "legendFormat": "|offset|",
+          "refId": "C"
+        },
+        {
+          "expr": "min(node_timex_sync_status)",
+          "legendFormat": "synchronized (1 = yes)",
+          "refId": "D"
+        }
+      ],
+      "title": "Clock Sync (chrony / PTP)",
+      "type": "timeseries",
+      "description": "Kernel NTP state via adjtimex, set by chronyd or phc2sys. Max error is the kernel's worst-case bound; estimated error is the discipline's own estimate; offset is the last correction. Synchronized is 1 when STA_UNSYNC is clear. See docs/operations/time-sync.md."
     }
   ],
   "refresh": "10s",
@@ -619,10 +796,12 @@
   "style": "dark",
   "tags": [
     "hft",
-    "trading",
     "latency",
+    "multicast",
     "observability",
-    "prometheus"
+    "prometheus",
+    "time-sync",
+    "trading"
   ],
   "time": {
     "from": "now-1h",

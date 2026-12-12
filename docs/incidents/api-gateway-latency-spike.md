@@ -25,7 +25,7 @@ Expected detection methods:
 ## Initial Hypotheses
 - FastAPI process slowdown
 - Dependency latency from strategy engine
-- Kafka backlog affecting freshness
+- Feed sequence lag or blocked symbols affecting freshness
 - Resource contention in container
 - DNS or Docker network delay
 

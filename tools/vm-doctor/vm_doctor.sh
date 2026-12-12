@@ -171,8 +171,8 @@ fi
 
 echo
 echo "Tips:"
-echo "- If CPU load per core is high, consider stopping heavy containers (Kafka, Grafana, Prometheus) while running Terraform or builds."
+echo "- If CPU load per core is high, consider stopping heavy containers (Grafana, Prometheus, Tempo) while running Terraform or builds."
 echo "- If memory is low, increase VM RAM or reduce parallel containers."
-echo "- If disk I/O is saturated (via iostat), move Kafka data to faster storage or reduce Kafka usage during heavy tasks."
+echo "- If disk I/O is saturated (via iostat), move Docker volumes (journal, checkpoints, Prometheus) to faster storage."
 echo
 echo "VM Doctor check complete."

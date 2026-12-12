@@ -1,5 +1,7 @@
 # Performance baseline
 
+> **Historical record.** This page documents the Kafka pipeline (`market_data_kafka_publish_seconds`, consumer lag). The multicast producer exports `market_data_journal_append_seconds` and `market_data_feed_send_seconds` instead, and `make baseline` now reports feed sequence lag, one-way latency and clock sync; rerun it before comparing against these figures.
+
 Where the time goes between a tick being generated and the strategy acting on
 it, measured on the local Compose lab at two producer rates. These are
 observations from one host, not a benchmark to compare against other systems.
