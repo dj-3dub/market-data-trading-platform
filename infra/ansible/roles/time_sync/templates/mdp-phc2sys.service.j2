@@ -1,0 +1,14 @@
+# Managed by Ansible (infra/ansible, role time_sync).
+# -a follows ptp4l's port state; -r steers CLOCK_REALTIME from the PTP clock
+# (including the TAI-UTC offset ptp4l learned from the grandmaster).
+[Unit]
+Description=Steer the system clock from the PTP hardware clock
+Requires=mdp-ptp4l.service
+After=mdp-ptp4l.service
+
+[Service]
+ExecStart=/usr/sbin/phc2sys -a -r
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

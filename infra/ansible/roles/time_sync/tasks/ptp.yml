@@ -1,0 +1,78 @@
+---
+- name: Require the PTP interface
+  ansible.builtin.assert:
+    that: time_sync_ptp_interface | length > 0
+    fail_msg: "Set time_sync_ptp_interface to the NIC connected to the PTP network."
+    quiet: true
+
+- name: Install linuxptp
+  ansible.builtin.apt:
+    name: [linuxptp, ethtool]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Read the NIC's timestamping capabilities
+  ansible.builtin.command: ethtool -T {{ time_sync_ptp_interface }}
+  register: time_sync_ethtool
+  changed_when: false
+
+- name: Require hardware timestamps and a PTP hardware clock
+  ansible.builtin.assert:
+    that:
+      - "'hardware-transmit' in time_sync_ethtool.stdout"
+      - "'hardware-receive' in time_sync_ethtool.stdout"
+      - time_sync_ethtool.stdout is not search('PTP Hardware Clock:\\s*none')
+    fail_msg: >-
+      {{ time_sync_ptp_interface }} has no hardware timestamping or PTP hardware clock
+      (ethtool -T). Use time_sync_mode=chrony on this host.
+    quiet: true
+
+- name: Configure ptp4l
+  ansible.builtin.template:
+    src: ptp4l.conf.j2
+    dest: /etc/linuxptp/mdp-ptp4l.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart PTP
+
+- name: Install the PTP units
+  ansible.builtin.template:
+    src: "{{ item }}.service.j2"
+    dest: "/etc/systemd/system/{{ item }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [mdp-ptp4l, mdp-phc2sys]
+  notify: Restart PTP
+
+# phc2sys now owns CLOCK_REALTIME; a second discipline would fight it.
+- name: Stop NTP daemons
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop: [chrony, systemd-timesyncd]
+  failed_when: false
+
+- name: Start PTP
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+    daemon_reload: true
+  loop: [mdp-ptp4l, mdp-phc2sys]
+
+- name: Restart PTP on configuration change
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for ptp4l to lock to a grandmaster
+  ansible.builtin.command: pmc -u -b 0 'GET PORT_DATA_SET'
+  register: time_sync_port
+  until: "'SLAVE' in time_sync_port.stdout"
+  retries: "{{ (time_sync_wait_seconds | int / 10) | round(0, 'ceil') | int }}"
+  delay: 10
+  changed_when: false
+  failed_when: (time_sync_require_sync | bool) and 'SLAVE' not in time_sync_port.stdout
+  when: time_sync_wait_seconds | int > 0

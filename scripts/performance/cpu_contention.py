@@ -334,7 +334,7 @@ def main():
             "One host and one run; ratios are not a benchmark.",
             "Histogram quantiles are bucket-interpolated estimates.",
             "The 1-10 ms band can include slow blocking I/O as well as run-queue waits.",
-            "md-producer covers the producer thread and the Kafka sender thread it creates.",
+            "md-producer covers the producer thread, which journals each tick and sends its datagram itself.",
             "Contention mode pins the producer to one CPU, itself a change from the default deployment.",
             "docker update leaves an explicit cpuset or CPU limit; recreate the container to clear it.",
         ],

@@ -28,9 +28,10 @@ scrape_configs:
     static_configs:
       - targets: ["api-gateway:8000"]
 
-  - job_name: "kafka"
+  # Kernel clock discipline (chrony or PTP via phc2sys) from adjtimex.
+  - job_name: "node-exporter"
     static_configs:
-      - targets: ["kafka-exporter:9308"]
+      - targets: ["node-exporter:9100"]
 
   # UDP multicast market-data feed integrity lab.
   - job_name: "market-data-network"

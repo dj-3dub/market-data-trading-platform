@@ -1,0 +1,21 @@
+---
+- name: Require a known time sync mode
+  ansible.builtin.assert:
+    that: time_sync_mode in ['chrony', 'ptp']
+    fail_msg: "time_sync_mode must be chrony or ptp, not {{ time_sync_mode }}."
+    quiet: true
+
+- name: Configure the selected clock discipline
+  ansible.builtin.include_tasks: "{{ time_sync_mode }}.yml"
+
+# timedatectl reports the kernel's STA_UNSYNC flag: the same adjtimex state
+# node-exporter exports as node_timex_sync_status.
+- name: Wait for the kernel to report a synchronized clock
+  ansible.builtin.command: timedatectl show --property=NTPSynchronized --value
+  register: time_sync_status
+  until: time_sync_status.stdout == 'yes'
+  retries: "{{ (time_sync_wait_seconds | int / 10) | round(0, 'ceil') | int }}"
+  delay: 10
+  changed_when: false
+  failed_when: (time_sync_require_sync | bool) and time_sync_status.stdout != 'yes'
+  when: time_sync_wait_seconds | int > 0

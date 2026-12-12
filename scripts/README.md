@@ -8,7 +8,7 @@ Lightweight Python and Bash tooling for operating and validating the platform.
 |--------|---------|
 | `check_service_health.py` | Poll the API health endpoint and alert on failure |
 | `check_api_latency.py` | Measure API response latency in a loop |
-| `check_kafka_lag.py` | Detect consumer lag against a threshold |
+| `check_feed_lag.py` | Detect feed sequence lag (journal head minus last accepted sequence) against a threshold |
 
 ## Validation (Bash)
 
@@ -46,7 +46,16 @@ state migration, credential, storage, access and evidence contracts.
 
 - `replay-check.py`: real C# fixture replay, repeat/independent state comparison
   and abrupt exits before/after local checkpoints; Docker by default or `--dotnet`.
-- `correctness-suite.py`: separate Kafka topic/group/volume and strategy process
-  for both crash boundaries, with a fixed test clock. The main pipeline is untouched.
+- `correctness-suite.py`: a one-off strategy process on a private multicast group
+  with its own volume, for both crash boundaries, with a fixed test clock. The
+  harness sends the fixture as datagrams and resends only uncommitted deliveries.
+  The main pipeline is untouched.
+
+## Feed faults
+
+- `failure-suite.py`: bounded fault scenarios with a dead-man watchdog; the feed
+  faults use `tools/netfault/feedfault.sh` inside the engine's network namespace.
+- `sre-feed-drill.py`: wraps one fault with integrity snapshots and proves every
+  sequence was accepted exactly once and the engine caught up with the journal.
 
 Run `make priority2-acceptance`; see [Priority 2 operations](../docs/operations/priority-2.md).

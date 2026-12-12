@@ -101,8 +101,12 @@ class OptionalHistogramTests(unittest.TestCase):
         )
 
         for metric in baseline.OPTIONAL_HISTOGRAMS.values():
-            self.assertTrue(metric.startswith("market_data_"))
+            self.assertTrue(metric.startswith(("market_data_", "strategy_feed_")))
             self.assertTrue(metric.endswith("_seconds_bucket"))
+
+    def test_lag_is_the_feed_sequence_lag_not_kafka(self):
+        self.assertEqual(baseline.LAG_METRIC, "feed:sequence_lag:by_symbol")
+        self.assertIn("node_timex_maxerror_seconds", baseline.CLOCK_METRICS["max_error_seconds"])
 
     def test_summary_keeps_unavailable_as_none(self):
         summary = baseline.latency_summary({

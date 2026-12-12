@@ -1,0 +1,9 @@
+# Managed by Ansible (infra/ansible, role sysctl_tuning). Local edits are overwritten.
+# Keys the running kernel does not have are skipped (sysctl -e).
+{% for key, value in sysctl_tuning_settings.items() %}
+{{ key }} = {{ value }}
+{% endfor %}
+{% if sysctl_tuning_busy_poll_us | int > 0 %}
+net.core.busy_poll = {{ sysctl_tuning_busy_poll_us }}
+net.core.busy_read = {{ sysctl_tuning_busy_poll_us }}
+{% endif %}

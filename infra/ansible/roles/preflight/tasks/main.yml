@@ -1,0 +1,41 @@
+---
+- name: Refuse distributions the roles do not support
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+      - ansible_facts['distribution'] in ['Debian', 'Ubuntu']
+    fail_msg: >-
+      host-prep supports Debian and Ubuntu (apt, linux-headers-$(uname -r) and
+      the bpfcc packages). {{ inventory_hostname }} runs
+      {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
+    quiet: true
+
+- name: Refuse WSL and containers, which have no kernel of their own to probe
+  ansible.builtin.assert:
+    that:
+      - "'microsoft' not in ansible_facts['kernel'] | lower"
+      - ansible_facts['virtualization_role'] != 'guest' or
+        ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc', 'podman', 'openvz', 'wsl']
+    fail_msg: >-
+      {{ inventory_hostname }} is a {{ ansible_facts['virtualization_type'] }} guest. eBPF probes,
+      sysctl and CPU isolation need a real or virtual machine with its own kernel.
+    quiet: true
+
+- name: Require a kernel new enough for the agent
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['kernel'] | regex_replace('[-+].*$', '') is version(preflight_min_kernel, '>=')
+    fail_msg: "Kernel {{ ansible_facts['kernel'] }} is older than {{ preflight_min_kernel }}."
+    quiet: true
+
+- name: Check for kernel BTF
+  ansible.builtin.stat:
+    path: /sys/kernel/btf/vmlinux
+  register: preflight_btf
+
+- name: Report the host being prepared
+  ansible.builtin.debug:
+    msg: >-
+      {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }},
+      kernel {{ ansible_facts['kernel'] }}, {{ ansible_facts['processor_vcpus'] }} vCPUs,
+      BTF {{ 'present' if preflight_btf.stat.exists else 'absent (BCC still works with headers)' }}

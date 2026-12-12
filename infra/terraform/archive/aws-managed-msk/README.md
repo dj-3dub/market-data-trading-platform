@@ -1,4 +1,20 @@
-# Managed AWS reliability environment
+# Managed AWS reliability environment (archived)
+
+> **Archived: Kafka-era design, do not deploy.** The local platform replaced
+> Kafka with a UDP multicast feed (journal plus HTTP gap repair). This
+> environment still provisions MSK and passes `KAFKA_*` settings to images
+> that no longer read them, so a deployment would never become ready.
+>
+> It is not ported because the platform it targets cannot carry the feed:
+> ordinary VPC subnets do not forward multicast, and AWS multicast (Transit
+> Gateway multicast domains) only serves Nitro EC2 instance ENIs, not Fargate
+> tasks. A multicast AWS design needs EC2 hosts in a TGW multicast domain (or
+> a unicast fan-out relay), and that is a new environment, not an edit.
+>
+> The deploy workflow that drove it is kept beside it as
+> `deploy-aws.workflow.yml` (outside `.github/workflows`, so it never runs).
+> `scripts/publish-images.py` and `services/prometheus-collector` belonged to
+> it. CI no longer validates this directory.
 
 This environment defines three-AZ **provisioned MSK**, private ECS Fargate
 services, Cloud Map discovery, a public HTTPS ALB, AMP remote-write collection,

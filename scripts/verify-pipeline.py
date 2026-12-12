@@ -64,7 +64,7 @@ def main():
         tick = get(API + "/price")
         assert tick["timestamp"] >= started and tick["symbol"] == state["lastSymbol"], tick
     eventually(advancing)
-    print("PASS: Kafka-acknowledged ticks continuously reach the strategy and API")
+    print("PASS: multicast ticks continuously reach the strategy and API")
 
     dashboards = Path(__file__).resolve().parents[1] / "monitoring/grafana/dashboards"
     expressions = []
@@ -78,7 +78,7 @@ def main():
     def metrics_present():
         get(API + "/price")
         get(API + "/strategy")
-        for job in ("market-data", "strategy-engine", "api-gateway", "kafka"):
+        for job in ("market-data", "strategy-engine", "api-gateway", "node-exporter"):
             values = query(f'up{{job="{job}"}}')
             assert values and all(float(x["value"][1]) == 1 for x in values), job
         for expr in expressions:
@@ -89,11 +89,11 @@ def main():
 
     def supporting_services():
         get(f"http://localhost:{os.getenv('GRAFANA_PORT', '3000')}/api/health")
-        for port in (os.getenv("KAFKA_UI_PORT", "8081"), os.getenv("WEB_PORT", "8082")):
+        for port in (os.getenv("WEB_PORT", "8082"),):
             with urlopen(f"http://localhost:{port}/", timeout=min(8, max(0.01, _deadline - time.monotonic()))) as response:
                 assert response.status == 200
     eventually(supporting_services)
-    print("PASS: frontend, Grafana and Kafka UI are ready")
+    print("PASS: frontend and Grafana are ready")
 
 
 if __name__ == "__main__":

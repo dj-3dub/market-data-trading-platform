@@ -1,68 +1,75 @@
 # System Overview
 
-This project simulates a distributed, event-driven market data trading platform designed to demonstrate reliability engineering, observability, and production-style troubleshooting.
+This project simulates a market data trading platform to demonstrate
+reliability engineering, observability and production-style troubleshooting.
 
-The system is composed of multiple containerized services communicating over a shared Docker network, with Kafka acting as the central event streaming backbone.
+Containerized services share one Docker bridge network. Market data reaches
+the strategy engine as a UDP multicast feed, the transport exchanges use for
+market data, with sequence numbers and an HTTP retransmission path for
+recovery.
 
 ## High-Level Components
 
 - **Market Data Service (Python)**
-  - Generates and publishes simulated market data
-  - Acts as the upstream data source
+  - Generates simulated ticks for three `FAKE` symbols
+  - Journals each tick in SQLite (assigning its sequence) before sending it once to the feed group
+  - Serves `/retransmit` from the journal so receivers can repair gaps
 
-- **Kafka Broker**
-  - Central event streaming platform
-  - Decouples producers and consumers
-  - Enables asynchronous data flow
+- **Multicast feed**
+  - One IPv4 multicast group (`239.192.10.1:31001`, TTL 1) on the Compose bridge
+  - Fire-and-forget: no broker, no acknowledgements, no backpressure
+  - Each datagram carries a send timestamp for one-way latency (see [time sync](../operations/time-sync.md))
 
 - **Strategy Engine (C# / .NET)**
-  - Consumes market data from Kafka
-  - Processes data to generate trading signals or decisions
+  - Receives datagrams with kernel receive timestamps and drop counts (`recvmsg`)
+  - Detects sequence gaps and repairs them from the producer's journal
+  - Commits state, accepted event IDs and quarantine in one SQLite transaction; duplicates never trade twice
   - Exposes metrics for observability
 
 - **API Gateway (FastAPI)**
   - Provides external access to system state
-  - Aggregates data from internal services
-  - Acts as a read interface for consumers
+  - Acts as a read interface for the frontend and clients
 
-- **Prometheus**
-  - Scrapes metrics from services
-  - Stores time-series data
+- **Prometheus, Grafana, Alloy and Tempo**
+  - Metrics, alerts, dashboards and traces (trace context travels in the datagram envelope)
 
-- **Grafana**
-  - Visualizes system metrics
-  - Enables latency, throughput, and health analysis
+- **node-exporter**
+  - Exports the kernel's clock discipline state (chrony or PTP) so latency can be read against clock error
+
+- **Wacker-Watch (eBPF)**
+  - Off-CPU duration by thread, to separate scheduler effects from application latency
 
 ## Design Principles
 
-- **Loose Coupling**
-  Services communicate through Kafka rather than direct dependencies where possible.
+- **Fail closed**
+  A gap blocks a symbol's signals until it is repaired; an unrepairable gap stays blocked.
 
 - **Observability First**
-  Metrics and dashboards are first-class components of the system.
+  Metrics, dashboards and alerts are first-class components of the system.
 
 - **Failure Awareness**
-  The system is intentionally structured to support failure simulation and recovery.
+  Every recovery path has a fault injection that exercises it and records evidence.
 
 - **Reproducibility**
-  The entire environment can be deployed locally via Docker Compose or in AWS using Terraform.
+  The environment runs locally with Docker Compose; hosts are prepared with
+  the Ansible playbook in [`infra/ansible`](../../infra/ansible/README.md).
 
 ## Deployment Modes
 
-- **Local Development**
-  - Docker Compose
-  - Single-node environment
-  - Ideal for testing and debugging
-
-- **Cloud Deployment**
-  - AWS ECS Fargate via Terraform
-  - Scalable, container-based infrastructure
+- **Local lab**: Docker Compose, single host. Multicast stays on the bridge.
+- **Prepared Linux host**: the same stack on a host prepared by Ansible, with
+  feed services pinned to isolated CPUs (`make up-pinned`).
+- **AWS**: archived. The MSK and Fargate environment predates the multicast feed, and
+  Fargate cannot join multicast; see
+  [the archive note](../../infra/terraform/archive/aws-managed-msk/README.md).
 
 ## Purpose
 
-This system is not intended to execute real trades, but to model the operational challenges of trading systems, including:
+This system does not execute real trades. It models the operational
+challenges of trading systems:
 
-- data flow reliability
+- lossy feeds and gap recovery
 - service dependency awareness
+- latency measurement and its error bars
 - observability and monitoring
 - incident detection and recovery

@@ -3,7 +3,7 @@
 This document defines the controlled failure scenarios that will be tested in the homelab.
 
 ## Planned Scenarios
-- Stop Kafka broker
+- Drop or black out the multicast feed, and cut the gap repair path
 - Restart loop on strategy engine
 - Introduce API latency
 - Break service dependency order

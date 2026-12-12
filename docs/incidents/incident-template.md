@@ -25,7 +25,7 @@ How was the issue identified?
 ## Symptoms
 List the observable symptoms.
 - Example: API returning 5xx
-- Example: Kafka consumer lag rising
+- Example: feed sequence lag rising
 - Example: Strategy engine metrics stale
 
 ## Initial Hypotheses
@@ -36,7 +36,7 @@ Document the order of operations.
 1. Checked container health
 2. Reviewed logs
 3. Verified port bindings
-4. Confirmed Kafka broker status
+4. Confirmed feed health (journal head, gap repair outcomes)
 5. Reviewed metrics and latency trends
 
 ## Root Cause

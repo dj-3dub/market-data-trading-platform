@@ -1,0 +1,29 @@
+---
+# chrony: NTP (optionally with NIC hardware timestamps). Good to roughly
+#         0.1-1 ms on a LAN, worse over the internet.
+# ptp:    ptp4l disciplines the NIC's hardware clock to a grandmaster and
+#         phc2sys steers the system clock from it. Sub-microsecond on a PTP
+#         network; needs a NIC with a PTP hardware clock.
+time_sync_mode: chrony
+
+# chrony sources. Use LAN servers when you have them: the clock error bound
+# (node_timex_maxerror_seconds) grows with network distance to the source.
+time_sync_ntp_servers: []
+time_sync_ntp_pools: >-
+  {{ ['ntp.ubuntu.com'] if ansible_facts['distribution'] == 'Ubuntu' else ['2.debian.pool.ntp.org'] }}
+# Interfaces to enable NTP hardware timestamping on ("*" for all that support it).
+time_sync_chrony_hwtimestamp: []
+# Step the clock only in the first three updates after start (boot); slew
+# afterwards. A step while the feed runs moves wall time backwards: producer
+# timestamps regress (quarantined) and one-way latency goes negative.
+time_sync_makestep: "1.0 3"
+
+# PTP (time_sync_mode: ptp)
+time_sync_ptp_interface: ""
+time_sync_ptp_domain: 0
+time_sync_ptp_transport: UDPv4
+time_sync_ptp_delay_mechanism: E2E
+
+# Wait for synchronization before continuing; 0 skips the wait.
+time_sync_wait_seconds: 180
+time_sync_require_sync: true

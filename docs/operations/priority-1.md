@@ -1,5 +1,7 @@
 # Priority 1: trustworthy local deployment
 
+> **Historical record.** This page documents the Kafka and ZooKeeper generation of the pipeline. The current feed is UDP multicast with journal-backed gap repair; see [data flow](../architecture/data-flow.md) and [Priority 2](priority-2.md) for the current state contract.
+
 > Historical Priority 1 baseline. For the current tick contract and application
 > state recovery, see [Priority 2](priority-2.md).
 

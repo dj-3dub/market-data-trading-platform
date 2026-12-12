@@ -5,5 +5,5 @@ provider credentials, lacks Kafka and the strategy engine, references Compose
 hostnames without ECS discovery, and permits a port the applications do not use.
 It is excluded from the active Make and CI Terraform checks.
 
-Use [aws-managed](../../envs/aws-managed/README.md) for the current AWS design.
-That environment still requires account-level deployment and recovery validation.
+Its successor, [aws-managed-msk](../aws-managed-msk/README.md), is archived too:
+it was built around MSK, which the multicast feed replaced.

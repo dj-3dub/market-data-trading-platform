@@ -5,7 +5,7 @@ runs on a live lab host, and the planned work has been carried out:
 
 | Planned | Where it lives now |
 |---------|--------------------|
-| Kafka outage and recovery | [Kafka dependency drill](../reliability/kafka-dependency-drill.md), `make test-failures` |
+| Feed loss and recovery | [Feed dependency drill](../reliability/feed-dependency-drill.md), `make test-failures` |
 | Consumer lag scenarios | `make incident`, [incident validation](../reliability/incident-validation.md) |
 | Endpoint and pipeline latency | [Performance baseline](../performance/baseline.md), `make baseline` |
 | Command output, timelines, recovery notes | JSON evidence under `artifacts/`, [Priority 2 validation](priority-2-validation.md) |

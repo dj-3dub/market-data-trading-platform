@@ -1,4 +1,9 @@
-"""Read actual Kafka consumer lag from Prometheus; nonzero on missing/excess lag."""
+"""Read the feed sequence lag from Prometheus; nonzero on missing/excess lag.
+
+Lag is the producer journal head minus the strategy's last accepted sequence,
+summed over symbols: ticks the engine has not accepted yet, whether they are
+still in flight, queued in its socket buffer or waiting for gap repair.
+"""
 import argparse
 import json
 import math
@@ -12,7 +17,7 @@ def main():
     parser.add_argument("--threshold", type=float, default=10)
     args = parser.parse_args()
     url = f"http://localhost:{os.getenv('PROMETHEUS_PORT', '9090')}/api/v1/query?"
-    expression = 'sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})'
+    expression = "sum(feed:sequence_lag:by_symbol)"
     try:
         with urlopen(url + urlencode({"query": expression}), timeout=5) as response:
             rows = json.load(response)["data"]["result"]

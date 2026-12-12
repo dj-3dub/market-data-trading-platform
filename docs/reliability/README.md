@@ -51,7 +51,7 @@ AWS samples are remote-written to Amazon Managed Service for Prometheus (AMP).
   their failures count against that environment's budget.
 
 Triage: inspect the Reliability dashboard, then readiness, source freshness,
-Kafka connectivity/backlog, ECS task events and logs. Roll back recent changes
+feed sequence lag and gap repair outcomes, and service logs. Roll back recent changes
 if correlated. Verify advancing source timestamps and sustained fresh responses
 after recovery. Record incident duration, budget impact, root cause and a
 regression test. Alerts are dashboard-visible; external routing is not configured.
@@ -72,21 +72,25 @@ make doctor test
 make test-failures
 ```
 
-`test-failures` pauses the consumer, producer and broker in turn, restarts the
-strategy process, injects malformed/null Kafka payloads and interrupts probe
-scraping. The consumer fault also checks that a stalled upstream returns 503
+`test-failures` pauses the engine and the producer, crashes each with
+`SIGKILL`, restarts the strategy process, sends malformed and null datagrams to
+the feed group and interrupts probe scraping. The feed faults (`feed-blackout`,
+`feed-loss`, `repair-outage`) drop datagrams or cut the repair path inside the
+engine's network namespace; run them one at a time or through
+`make sre-feed-drill`. The consumer fault also checks that a stalled upstream returns 503
 within five seconds. Every outage scenario
 checks baseline, expected degradation and a firing alert, restores the process,
 and verifies fresh advancing data. Detection polling targets 60 seconds and
 recovery 120 seconds (missing-scrape detection allows 180 seconds), with bounded individual HTTP/Compose operations. These are
 lab exercise limits, not AWS recovery guarantees. Reports live in `artifacts/`.
 Signals trigger best-effort restoration; after forced termination use
-`docker compose unpause strategy-engine market-data kafka reliability-probe`
+`docker compose unpause strategy-engine market-data reliability-probe`
 and `docker compose start strategy-engine` if interrupted during its restart.
 
 CI runs unit tests and rule tests before live acceptance, exercises consumer
-failure on PRs, and adds producer/broker outages, strategy restart, malformed
-messages and scrape loss weekly and on manual dispatch.
+failure on PRs, and adds producer outages and crashes, strategy restart and
+crash, malformed datagrams, scrape loss and the three feed faults weekly and on
+manual dispatch.
 Diagnostics and test reports are uploaded before teardown.
 
 ## Scope and next validation
@@ -96,4 +100,6 @@ provided. AWS FIS and fault-proxy experiments still need environment-specific
 integration and measured recovery limits. Strategy tests cover durable local checkpoints, duplicate handling, sequencing
 and crash/replay behavior. AWS state persistence still requires a separate
 storage design and integration exercise. The SQLite processor is single-active
-and local; this is not a highly available trading ledger. See [AWS deployment](../../infra/terraform/envs/aws-managed/README.md).
+and local; this is not a highly available trading ledger. The AWS environment
+is archived with the Kafka design it was built for; see
+[its note](../../infra/terraform/archive/aws-managed-msk/README.md).

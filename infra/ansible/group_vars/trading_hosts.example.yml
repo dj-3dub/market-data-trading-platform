@@ -1,0 +1,12 @@
+---
+# Copy to trading_hosts.yml (git-ignored) to override role defaults for every
+# host in [trading_hosts]. Each variable is documented in roles/*/defaults/main.yml.
+
+# time_sync_ntp_servers: [ntp1.lan, ntp2.lan]
+# time_sync_chrony_hwtimestamp: ["*"]
+# cpu_isolation_cpus: [2, 3]
+# cpu_isolation_reboot: true
+# docker_engine_users: [alice]
+# docker_engine_daemon_config:
+#   bip: 10.200.0.1/24
+#   default-address-pools: [{base: 10.201.0.0/16, size: 24}]

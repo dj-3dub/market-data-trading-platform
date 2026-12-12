@@ -1,0 +1,24 @@
+---
+# BCC (the agent's loader), compilers, and tools for inspecting probes.
+ebpf_toolchain_packages:
+  - bpfcc-tools
+  - python3-bpfcc
+  - libbpfcc-dev
+  - clang
+  - llvm
+  - python3-prometheus-client
+  - iproute2
+  - ethtool
+  - procps
+  - stress-ng
+ebpf_toolchain_distro_packages:
+  Debian: [bpftool]
+  Ubuntu: [linux-tools-common, "linux-tools-{{ ansible_facts['kernel'] }}"]
+# Keeps headers installed for future kernels too, so the agent still loads
+# after an upgrade and reboot. Derived from the kernel flavour
+# (6.12.0-1+deb13-cloud-amd64 -> linux-headers-cloud-amd64,
+# 6.8.0-45-generic -> linux-headers-generic). Set to "" to skip.
+ebpf_toolchain_headers_metapackage: >-
+  linux-headers-{{ ansible_facts['kernel'] | regex_replace('^.*\+deb[0-9]+-', '')
+  if ansible_facts['distribution'] == 'Debian'
+  else ansible_facts['kernel'] | regex_replace('^.*-', '') }}

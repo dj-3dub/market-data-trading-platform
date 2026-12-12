@@ -42,7 +42,7 @@ WIDTH = 1600
 GIF_WIDTH = 960
 # Alerts about the pipeline the incident exercises. Others (for example the
 # optional multicast feed lab when it is not running) would mislead.
-INCIDENT_ALERTS = ("TradingServiceDown", "StaleStrategyData", "KafkaConsumerBacklog",
+INCIDENT_ALERTS = ("TradingServiceDown", "StaleStrategyData", "FeedGapRepairFailing",
                    "StrategySequenceBlocked")
 
 
@@ -116,7 +116,7 @@ def incident_state():
     strategy_up = bool(up) and float(up[0]["value"][1]) == 1
     alerts = sorted({row["metric"]["alertname"] for row in prometheus('ALERTS{alertstate="firing"}')
                      if row["metric"]["alertname"] in INCIDENT_ALERTS})
-    lag = prometheus('sum(kafka_consumergroup_lag{consumergroup="strategy-engine-v2"})')
+    lag = prometheus("sum(feed:sequence_lag:by_symbol)")
     return strategy_up, alerts, float(lag[0]["value"][1]) if lag else 0.0
 
 

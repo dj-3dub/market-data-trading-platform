@@ -1,31 +1,31 @@
 from contextlib import asynccontextmanager
 from random import random
 from threading import Event, Lock, Thread
+import ipaddress
 import logging
-import json
 import os
 import re
+import socket
 import time
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse, Response
-from kafka import KafkaProducer
-from prometheus_client import Counter, Histogram, CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import Counter, Gauge, Histogram, CONTENT_TYPE_LATEST, generate_latest
 # Support package imports in Docker and standalone imports in contract tests.
 if __package__:
-    from .otel_tracing import configure_tracing, publish_tick_with_trace
+    from .otel_tracing import configure_tracing, send_tick_with_trace
 else:
-    from otel_tracing import configure_tracing, publish_tick_with_trace
+    from otel_tracing import configure_tracing, send_tick_with_trace
 
 # Works both in the image package and the import-based host contract tests.
 try:
-    from .journal import Journal
+    from .journal import Journal, JournalReader
 except ImportError:
-    from journal import Journal
+    from journal import Journal, JournalReader
 
 log = logging.getLogger("uvicorn.error")
-published = Counter("market_data_messages_published_total", "Ticks acknowledged by Kafka")
-errors = Counter("market_data_publish_errors_total", "Failed publication attempts")
+published = Counter("market_data_messages_published_total", "Journaled ticks sent on the multicast feed")
+errors = Counter("market_data_publish_errors_total", "Feed send failures (ticks stay recoverable by retransmission)")
 latency = Histogram("price_tick_latency_seconds", "Tick preparation and publication latency")
 PERF_BUCKETS = (
     0.0005, 0.001, 0.0025, 0.005, 0.0075,
@@ -33,22 +33,33 @@ PERF_BUCKETS = (
     0.25, 0.5, 1.0, 5.0,
 )
 
-journal_prepare_latency = Histogram(
-    "market_data_journal_prepare_seconds",
-    "Duration of durable tick preparation",
+journal_append_latency = Histogram(
+    "market_data_journal_append_seconds",
+    "Duration of the durable journal commit that assigns a tick's sequence",
     buckets=PERF_BUCKETS,
 )
 
-kafka_publish_latency = Histogram(
-    "market_data_kafka_publish_seconds",
-    "Duration of synchronous Kafka publication",
+feed_send_latency = Histogram(
+    "market_data_feed_send_seconds",
+    "Duration of the multicast sendto() call",
     buckets=PERF_BUCKETS,
 )
 
-journal_ack_latency = Histogram(
-    "market_data_journal_ack_seconds",
-    "Duration of durable tick acknowledgment",
-    buckets=PERF_BUCKETS,
+retransmit_requests = Counter(
+    "market_data_retransmit_requests_total",
+    "Retransmission requests by outcome",
+    ["outcome"],
+)
+
+retransmitted_ticks = Counter(
+    "market_data_retransmitted_ticks_total",
+    "Ticks served from the journal to repair receiver gaps",
+)
+
+journal_head = Gauge(
+    "market_data_journal_head_sequence",
+    "Last journaled sequence by symbol",
+    ["symbol"],
 )
 
 producer_cycle_latency = Histogram(
@@ -63,6 +74,19 @@ if interval <= 0 or interval * len(symbols) >= 10 or not symbols or len(set(symb
     not re.fullmatch(r"FAKE[0-9]*", symbol) for symbol in symbols
 ):
     raise ValueError("Use distinct FAKE symbols and a positive interval with one full round under 10 seconds")
+
+FEED_GROUP = os.getenv("FEED_GROUP", "239.192.10.1")
+FEED_PORT = int(os.getenv("FEED_PORT", "31001"))
+FEED_TTL = int(os.getenv("FEED_TTL", "1"))
+# Source address for outgoing multicast; empty means the kernel's route.
+FEED_INTERFACE = os.getenv("FEED_INTERFACE", "")
+JOURNAL_RETENTION_TICKS = int(os.getenv("JOURNAL_RETENTION_TICKS", "100000"))
+RETRANSMIT_MAX_TICKS = 1000
+PRUNE_EVERY_TICKS = 1000
+if not ipaddress.ip_address(FEED_GROUP).is_multicast or not 0 < FEED_PORT < 65536 or not 0 < FEED_TTL < 256:
+    raise ValueError("FEED_GROUP must be an IPv4 multicast address with a valid FEED_PORT and FEED_TTL")
+if JOURNAL_RETENTION_TICKS < RETRANSMIT_MAX_TICKS:
+    raise ValueError(f"JOURNAL_RETENTION_TICKS must be at least {RETRANSMIT_MAX_TICKS}")
 
 # The wait is a fixed stop.wait(interval), so its distribution sits just
 # above the interval. Buckets relative to the interval keep quantiles
@@ -88,15 +112,32 @@ stop = Event()
 worker_failure = None
 
 
+def journal_path():
+    return os.path.join(os.getenv("PRODUCER_STATE_DIR", "/data"), "producer.sqlite")
+
+
 def open_journal():
-    return Journal(os.path.join(os.getenv("PRODUCER_STATE_DIR", "/data"), "producer.sqlite"), symbols)
+    return Journal(journal_path(), symbols)
 
 
-def close_producer(producer, timeout):
+def open_feed_socket():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     try:
-        producer.close(timeout=timeout)
-    except Exception:
-        log.exception("Kafka producer cleanup failed")
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, FEED_TTL)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        if FEED_INTERFACE:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(FEED_INTERFACE))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def close_socket(sock):
+    try:
+        sock.close()
+    except OSError:
+        log.exception("Feed socket cleanup failed")
 
 
 PRODUCER_THREAD_NAME = "md-producer"
@@ -125,11 +166,18 @@ def run_producer():
 
 
 def publish_loop():
+    """Journal each tick (assigning its sequence), then send it once.
+
+    A failed or lost send is not retried here: the tick is already durable,
+    so receivers see the sequence gap and fetch it through /retransmit.
+    """
     global worker_failure
 
-    producer = None
+    sock = None
     journal = None
     index = 0
+    appended = 0
+    destination = (FEED_GROUP, FEED_PORT)
 
     try:
         journal = open_journal()
@@ -137,83 +185,48 @@ def publish_loop():
         while not stop.is_set():
             started = time.monotonic()
 
-            # Persist the exact tick before attempting publication.
-            prepare_started = time.monotonic()
+            append_started = time.monotonic()
             try:
-                tick = journal.prepare(
+                tick = journal.append(
                     symbols[index % len(symbols)],
                     time.time(),
                     (random() - 0.5) * 0.5,
                 )
             finally:
-                journal_prepare_latency.observe(
-                    time.monotonic() - prepare_started
+                journal_append_latency.observe(
+                    time.monotonic() - append_started
                 )
+            journal_head.labels(tick["symbol"]).set(tick["sequence"])
+            index = (index + 1) % len(symbols)
+            appended += 1
 
             try:
-                if producer is None:
-                    producer = KafkaProducer(
-                        bootstrap_servers=os.getenv(
-                            "KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"
-                        ),
-                        security_protocol=os.getenv(
-                            "KAFKA_SECURITY_PROTOCOL", "PLAINTEXT"
-                        ),
-                        value_serializer=lambda value: json.dumps(
-                            value, allow_nan=False
-                        ).encode(),
-                        key_serializer=lambda value: value.encode(),
-                        acks="all",
-                        max_block_ms=3000,
-                        request_timeout_ms=3000,
-                        # max_block_ms does not bound the constructor's
-                        # bootstrap (default 30 s). Without this, a rebuild
-                        # while the broker is unreachable (for example, DNS
-                        # down) blocks the publish loop for 30 s per attempt
-                        # and delays recovery by up to that much.
-                        bootstrap_timeout_ms=3000,
-                        max_in_flight_requests_per_connection=1,
-                    )
+                if sock is None:
+                    sock = open_feed_socket()
 
-                kafka_started = time.monotonic()
+                send_started = time.monotonic()
                 try:
-                    publish_tick_with_trace(
-                        producer,
-                        os.getenv("KAFKA_TICKS_TOPIC", "ticks-v2"),
-                        tick,
-                    )
+                    send_tick_with_trace(sock, destination, tick)
                 finally:
-                    kafka_publish_latency.observe(
-                        time.monotonic() - kafka_started
+                    feed_send_latency.observe(
+                        time.monotonic() - send_started
                     )
 
             except Exception:
                 errors.inc()
                 log.exception(
-                    "Kafka publication failed; exact pending tick "
-                    "will be retried"
+                    "Feed send failed; journaled tick %s stays "
+                    "available for retransmission", tick["event_id"]
                 )
 
-                if producer is not None:
-                    close_producer(producer, timeout=0)
-                    producer = None
+                if sock is not None:
+                    close_socket(sock)
+                    sock = None
 
             else:
-                ack_started = time.monotonic()
-                try:
-                    journal.acknowledge(tick)
-                finally:
-                    journal_ack_latency.observe(
-                        time.monotonic() - ack_started
-                    )
-
                 with lock:
                     latest[tick["symbol"]] = tick
                     last_published[tick["symbol"]] = time.monotonic()
-
-                index = (
-                    symbols.index(tick["symbol"]) + 1
-                ) % len(symbols)
 
                 published.inc()
                 latency.observe(time.monotonic() - started)
@@ -222,6 +235,9 @@ def publish_loop():
                 producer_cycle_latency.observe(
                     time.monotonic() - started
                 )
+
+            if appended % PRUNE_EVERY_TICKS == 0:
+                journal.prune(JOURNAL_RETENTION_TICKS)
 
             wait_started = time.monotonic()
             stopping = stop.wait(interval)
@@ -241,8 +257,8 @@ def publish_loop():
         )
 
     finally:
-        if producer is not None:
-            close_producer(producer, timeout=2)
+        if sock is not None:
+            close_socket(sock)
 
         if journal is not None:
             journal.close()
@@ -271,8 +287,66 @@ def get_price_tick(symbol: str = "FAKE"):
     with lock:
         tick = latest.get(symbol)
         if worker_failure or tick is None or not -2 <= time.time() - tick["timestamp"] < 10:
-            return JSONResponse({"error": "No fresh Kafka-acknowledged tick available"}, status_code=503)
+            return JSONResponse({"error": "No fresh published tick available"}, status_code=503)
         return dict(tick)
+
+
+def open_reader():
+    try:
+        return JournalReader(journal_path())
+    except (FileNotFoundError, OSError) as error:
+        log.warning("Journal not readable: %s", error)
+        return None
+
+
+@app.get("/retransmit")
+def retransmit(symbol: str, first: int = Query(alias="from", ge=1), last: int = Query(alias="to", ge=1),
+               stream_id: str | None = None):
+    """Serve journaled ticks [from, to] for one symbol, oldest first.
+
+    Fail closed: the range is served whole or not at all, so a receiver can
+    never skip a tick it was told about.
+    """
+    def reply(outcome, status, body):
+        retransmit_requests.labels(outcome).inc()
+        return JSONResponse(body, status_code=status)
+
+    if symbol not in symbols:
+        return reply("unknown-symbol", 404, {"error": "Unsupported simulated symbol"})
+    if last < first or last - first + 1 > RETRANSMIT_MAX_TICKS:
+        return reply("bad-range", 400, {"error": f"Request 1 to {RETRANSMIT_MAX_TICKS} ticks with from <= to"})
+    reader = open_reader()
+    if reader is None:
+        return reply("unavailable", 503, {"error": "Journal not available yet"})
+    try:
+        current = reader.stream_id()
+        if stream_id is not None and stream_id != current:
+            return reply("unknown-stream", 409, {"error": "Stream is not served by this producer",
+                                                 "stream_id": current})
+        if last > reader.head().get(symbol, 0):
+            return reply("not-yet-sequenced", 416, {"error": "Range extends past the journal head"})
+        ticks = reader.range(symbol, first, last)
+    finally:
+        reader.close()
+    if len(ticks) != last - first + 1:
+        return reply("gone", 410, {"error": "Range is older than the retransmission window",
+                                   "retention_ticks": JOURNAL_RETENTION_TICKS})
+    retransmitted_ticks.inc(len(ticks))
+    return reply("ok", 200, {"stream_id": current, "symbol": symbol, "ticks": ticks})
+
+
+@app.get("/feed")
+def feed():
+    """Feed coordinates and the journal head, for operators and drills."""
+    reader = open_reader()
+    if reader is None:
+        return JSONResponse({"error": "Journal not available yet"}, status_code=503)
+    try:
+        return {"group": FEED_GROUP, "port": FEED_PORT, "ttl": FEED_TTL,
+                "stream_id": reader.stream_id(), "head": reader.head(),
+                "retention_ticks": JOURNAL_RETENTION_TICKS}
+    finally:
+        reader.close()
 
 
 @app.get("/metrics")

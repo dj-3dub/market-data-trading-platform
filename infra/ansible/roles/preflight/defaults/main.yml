@@ -1,0 +1,3 @@
+---
+# CAP_BPF, the BPF ring buffer and the BCC features the agent uses.
+preflight_min_kernel: "5.8"

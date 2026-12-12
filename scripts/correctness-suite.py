@@ -1,17 +1,30 @@
-"""Isolated Kafka lab: duplicate/gap handling and crash after checkpoint before commit.
+"""Isolated feed lab: duplicate/gap handling and a crash at the checkpoint boundary.
 
-Uses a unique topic, consumer group, state volume and one-off strategy container.
-Does not inject into the normal ticks-v2 pipeline or remove its volumes.
+Starts a one-off strategy container on a private multicast group with its own
+state volume and gap repair disabled, then sends the replay fixture to it as
+feed datagrams. Does not touch the live feed group or remove its volumes.
+
+The harness plays the feed and its retransmission service: it resends a
+datagram only while the engine's durable `received` count shows it was never
+committed, which is exactly what happens when the engine crashes before its
+checkpoint. A crash after the checkpoint must not cause a resend, and a
+resend of a committed tick could only show up as a duplicate.
 """
 import json
 import argparse
 from pathlib import Path
+import random
 import signal
 import subprocess
 import time
 from evidence import compose_workload, new_report, save_report
 
 ROOT = Path(__file__).resolve().parents[1]
+PORT = 31099
+SENDER = ("import socket, sys\n"
+          "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+          "s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)\n"
+          "s.sendto(sys.stdin.buffer.read(), (sys.argv[1], int(sys.argv[2])))\n")
 
 
 def command(args, input=None):
@@ -28,33 +41,47 @@ def eventually(check, timeout=120):
                 return result
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             pass
-        time.sleep(2)
+        time.sleep(0.5)
     raise TimeoutError("Correctness experiment did not reach the expected state")
+
+
+def datagrams():
+    """Fixture rows as feed datagrams. Rows that are not a JSON object travel
+    as raw malformed datagrams, so the engine must quarantine them itself."""
+    for line in (ROOT / "fixtures/replay-v1.jsonl").read_text().splitlines():
+        payload = json.loads(line)["payload"]
+        try:
+            tick = json.loads(payload)
+        except ValueError:
+            tick = None
+        if isinstance(tick, dict):
+            yield json.dumps({"feed_version": 1, "sent_at_ns": time.time_ns(), "tick": tick})
+        else:
+            yield payload
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--boundary", choices=["before", "after"], default="after")
     args = parser.parse_args()
-    report = new_report(ROOT, "kafka-correctness", {"crash_boundary": args.boundary, "fixed_test_clock": 1000})
+    report = new_report(ROOT, "feed-correctness", {"crash_boundary": args.boundary, "fixed_test_clock": 1000})
     report["workload"] = compose_workload(ROOT)
     token = report["run_id"][:12]
-    topic, container, volume = "correctness-" + token, "correctness-" + token, "correctness-" + token
-    created_topic = created_container = created_volume = False
+    container = volume = "correctness-" + token
+    # A private group: the live engine is bound to its own group address.
+    group = f"239.192.10.{random.randint(100, 250)}"
+    report["parameters"]["feed"] = f"{group}:{PORT}"
+    created_container = created_volume = False
     expected = json.loads((ROOT / "fixtures/replay-v1.expected.json").read_text())
     stream = "00000000000000000000000000000001"
-    # Fixture seq2 causes a BUY then an abrupt process exit before Kafka commit.
+    # Fixture seq2 causes a BUY then an abrupt process exit at the checkpoint.
     crash_id = f"{stream}:FAKE:2"
-    kafka = ["docker", "compose", "exec", "-T", "kafka"]
     try:
-        created_topic = True
-        command(kafka + ["kafka-topics", "--bootstrap-server", "kafka:9092", "--create", "--topic", topic,
-                         "--partitions", "1", "--replication-factor", "1"])
         created_volume = True
         command(["docker", "volume", "create", volume])
         created_container = True
         command(["docker", "compose", "run", "-d", "--no-deps", "--name", container,
-                 "-e", f"KAFKA_TICKS_TOPIC={topic}", "-e", f"KAFKA_CONSUMER_GROUP={topic}",
+                 "-e", f"FEED_GROUP={group}", "-e", f"FEED_PORT={PORT}", "-e", "FEED_RETRANSMIT_URL=",
                  "-e", "STRATEGY_STATE_DIR=/experiment", "-e", f"STRATEGY_CRASH_EVENT_ID={crash_id}",
                  "-e", "STRATEGY_TEST_MODE=1", "-e", "STRATEGY_TEST_CLOCK_SECONDS=1000",
                  "-e", f"STRATEGY_CRASH_BOUNDARY={args.boundary}",
@@ -66,27 +93,48 @@ def main():
                                        "http://localhost:7002/integrity"]))
             # ASP.NET HTTP JSON uses camelCase; native replay preserves C# names.
             return {key[:1].upper() + key[1:]: value for key, value in raw.items()}
+
+        def restarts():
+            return int(command(["docker", "inspect", "-f", "{{.RestartCount}}", container]))
+
+        def send(datagram):
+            command(["docker", "compose", "exec", "-T", "market-data", "python", "-c", SENDER, group, str(PORT)],
+                    input=datagram)
+
         eventually(state)
+        resent = 0
         # Fixed clock makes business outcomes independent of restart duration.
-        # The normal application pipeline continues using real wall time.
-        lines = []
-        for line in (ROOT / "fixtures/replay-v1.jsonl").read_text().splitlines():
-            row = json.loads(line)
-            lines.append(row["key"] + "|" + row["payload"])
-        command(kafka + ["kafka-console-producer", "--bootstrap-server", "kafka:9092", "--topic", topic,
-                         "--property", "parse.key=true", "--property", "key.separator=|"], input="\n".join(lines) + "\n")
-        def complete():
-            current = state()
-            return current if current["Offsets"].get(topic + ":0") == len(lines) - 1 else None
-        final = eventually(complete)
+        for index, datagram in enumerate(datagrams()):
+            for attempt in range(3):
+                restarts_before = restarts()
+                eventually(state)  # never send into a restarting engine
+                send(datagram)
+
+                def settled():
+                    current = state()
+                    if current["Received"] > index:
+                        return "committed"
+                    # Restarted without committing it: the delivery was lost.
+                    return "lost" if restarts() > restarts_before else None
+                if eventually(settled, timeout=60) == "committed":
+                    break
+                resent += 1
+            else:
+                raise RuntimeError(f"Fixture row {index} was never committed")
+        final = eventually(lambda: (lambda current: current if current["Received"] == index + 1 else None)(state()))
         for key, value in expected.items():
             if final[key] != value:
                 raise AssertionError(f"{key}: expected {value}, received {final[key]}")
-        restarts = int(command(["docker", "inspect", "-f", "{{.RestartCount}}", container]))
-        if restarts < 1:
+        restart_count = restarts()
+        if restart_count < 1:
             raise AssertionError("Checkpoint crash hook did not cause a process restart")
-        report.update(passed=True, totals={key: final[key] for key in expected}, restart_count=restarts,
-                      checks={"fixture_outcomes": True, "checkpoint_crash_recovery": True, "no_duplicate_buy": True})
+        if (args.boundary == "before") != (resent == 1):
+            raise AssertionError(f"Expected exactly {'one resend' if args.boundary == 'before' else 'no resend'}, "
+                                 f"made {resent}")
+        report.update(passed=True, totals={key: final[key] for key in expected}, restart_count=restart_count,
+                      resent_datagrams=resent,
+                      checks={"fixture_outcomes": True, "checkpoint_crash_recovery": True, "no_duplicate_buy": True,
+                              "resend_only_when_uncommitted": True})
     except BaseException as error:
         report["error"] = str(error)
         raise
@@ -95,7 +143,6 @@ def main():
         for needed, cleanup_args in (
             (created_container, ["docker", "rm", "-f", container]),
             (created_volume, ["docker", "volume", "rm", volume]),
-            (created_topic, kafka + ["kafka-topics", "--bootstrap-server", "kafka:9092", "--delete", "--topic", topic]),
         ):
             if needed:
                 try:

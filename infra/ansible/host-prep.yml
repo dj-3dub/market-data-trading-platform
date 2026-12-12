@@ -1,0 +1,29 @@
+---
+# Take a fresh Debian or Ubuntu host to one that can run the Wacker-Watch eBPF
+# agent and receive the multicast market-data feed with trustworthy latency
+# numbers: kernel headers and BCC, sysctl tuning, synchronized clocks (chrony
+# or PTP), Docker, and isolated CPUs. Idempotent; safe to rerun.
+#
+#   cd infra/ansible && ansible-playbook host-prep.yml
+#   ansible-playbook host-prep.yml --tags sysctl,time   # one concern at a time
+#   ansible-playbook host-prep.yml --check --diff       # preview
+- name: Prepare a host for the market-data feed and the eBPF agent
+  hosts: "{{ host_prep_target | default('trading_hosts') }}"
+  become: true
+  gather_facts: true
+  roles:
+    - role: preflight
+      tags: [always]
+    - role: ebpf_toolchain
+      tags: [ebpf]
+    - role: sysctl_tuning
+      tags: [sysctl]
+    - role: time_sync
+      tags: [time]
+    - role: docker_engine
+      tags: [docker]
+    # Last: it may reboot the host to apply the kernel command line.
+    - role: cpu_isolation
+      tags: [cpu]
+    - role: host_verify
+      tags: [verify]

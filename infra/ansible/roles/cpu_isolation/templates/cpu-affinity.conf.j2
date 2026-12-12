@@ -1,0 +1,4 @@
+# Managed by Ansible (infra/ansible, role cpu_isolation).
+# systemd and every service it starts stay on the housekeeping CPUs.
+[Manager]
+CPUAffinity={{ cpu_isolation_housekeeping | join(' ') }}

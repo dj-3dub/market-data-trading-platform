@@ -1,0 +1,13 @@
+# Pin the latency-critical services onto CPUs isolated by the Ansible host
+# playbook (infra/ansible, role cpu_isolation). Usage:
+#
+#   FEED_PRODUCER_CPU=2 FEED_RECEIVER_CPU=3 make up-pinned
+#
+# Give each service its own isolated CPU. isolcpus=domain removes those CPUs
+# from scheduler load balancing, so a container pinned to several isolated
+# CPUs may run all its threads on the first one.
+services:
+  market-data:
+    cpuset: "${FEED_PRODUCER_CPU:?Set FEED_PRODUCER_CPU to an isolated CPU (cat /sys/devices/system/cpu/isolated)}"
+  strategy-engine:
+    cpuset: "${FEED_RECEIVER_CPU:?Set FEED_RECEIVER_CPU to an isolated CPU (cat /sys/devices/system/cpu/isolated)}"

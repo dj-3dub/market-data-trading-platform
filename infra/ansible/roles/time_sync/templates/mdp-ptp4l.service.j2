@@ -1,0 +1,12 @@
+# Managed by Ansible (infra/ansible, role time_sync).
+[Unit]
+Description=PTP slave: discipline the {{ time_sync_ptp_interface }} hardware clock
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/sbin/ptp4l -f /etc/linuxptp/mdp-ptp4l.conf
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

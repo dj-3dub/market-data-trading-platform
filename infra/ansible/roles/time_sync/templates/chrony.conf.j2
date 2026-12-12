@@ -1,0 +1,29 @@
+# Managed by Ansible (infra/ansible, role time_sync). Local edits are overwritten.
+{% for server in time_sync_ntp_servers %}
+server {{ server }} iburst
+{% endfor %}
+{% for pool in time_sync_ntp_pools %}
+pool {{ pool }} iburst maxsources 4
+{% endfor %}
+
+# Extra sources from DHCP and drop-ins
+sourcedir /run/chrony-dhcp
+sourcedir /etc/chrony/sources.d
+confdir /etc/chrony/conf.d
+
+keyfile /etc/chrony/chrony.keys
+driftfile /var/lib/chrony/chrony.drift
+ntsdumpdir /var/lib/chrony
+logdir /var/log/chrony
+maxupdateskew 100.0
+
+# Copy system time to the RTC and keep the kernel's sync status, maximum
+# error and estimated error current: node-exporter's timex collector (and
+# the ClockUnsynchronized alert) read exactly those.
+rtcsync
+
+# Slew, never step, once running: see time_sync_makestep.
+makestep {{ time_sync_makestep }}
+{% for interface in time_sync_chrony_hwtimestamp %}
+hwtimestamp {{ interface }}
+{% endfor %}

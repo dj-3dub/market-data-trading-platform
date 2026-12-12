@@ -1,0 +1,76 @@
+---
+- name: Refresh the package index
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install headers for the running kernel
+  block:
+    - name: Install linux-headers for the running kernel
+      ansible.builtin.apt:
+        name: "linux-headers-{{ ansible_facts['kernel'] }}"
+        state: present
+  rescue:
+    - name: Explain missing headers
+      ansible.builtin.fail:
+        msg: >-
+          The archive has no linux-headers-{{ ansible_facts['kernel'] }}. The running kernel is
+          older than the one the archive serves: upgrade the kernel, reboot into it, then rerun.
+
+- name: Install the headers metapackage for future kernels
+  ansible.builtin.apt:
+    name: "{{ ebpf_toolchain_headers_metapackage | trim }}"
+    state: present
+  when: ebpf_toolchain_headers_metapackage | trim | length > 0
+
+- name: Install BCC and eBPF tooling
+  ansible.builtin.apt:
+    name: "{{ ebpf_toolchain_packages + ebpf_toolchain_distro_packages[ansible_facts['distribution']] }}"
+    state: present
+
+- name: Locate the kernel build tree BCC compiles against
+  ansible.builtin.stat:
+    path: "/lib/modules/{{ ansible_facts['kernel'] }}/build/include"
+  register: ebpf_toolchain_build_tree
+
+- name: Require the kernel build tree
+  ansible.builtin.assert:
+    that: ebpf_toolchain_build_tree.stat.exists
+    fail_msg: "/lib/modules/{{ ansible_facts['kernel'] }}/build is missing after installing headers."
+    quiet: true
+
+# systemd mounts these at boot; started explicitly in case a minimal image
+# masked them. The agent's TRACEPOINT_PROBE reads the sched_switch format
+# from debugfs.
+- name: Mount debugfs and tracefs
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+  loop:
+    - sys-kernel-debug.mount
+    - sys-kernel-tracing.mount
+
+# PID 1 mounts bpffs itself during early boot (there is no unit for it); the
+# agent's container mode bind-mounts it. A runtime mount on purpose: the mount
+# module would also write fstab and needs the ansible.posix collection.
+- name: Check bpffs
+  ansible.builtin.command: findmnt --types bpf /sys/fs/bpf
+  register: ebpf_toolchain_bpffs
+  changed_when: false
+  failed_when: false
+
+- name: Mount bpffs
+  ansible.builtin.command: mount -t bpf bpf /sys/fs/bpf  # noqa: command-instead-of-module
+  changed_when: true
+  when: ebpf_toolchain_bpffs.rc != 0
+
+- name: Check the sched_switch tracepoint format is readable
+  ansible.builtin.stat:
+    path: /sys/kernel/debug/tracing/events/sched/sched_switch/format
+  register: ebpf_toolchain_tracepoint
+
+- name: Require the sched_switch tracepoint
+  ansible.builtin.assert:
+    that: ebpf_toolchain_tracepoint.stat.exists
+    fail_msg: "sched_switch is not visible under /sys/kernel/debug/tracing; is debugfs mounted?"
+    quiet: true

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Market-data multicast datagram v1",
+  "description": "One UDP datagram on the feed group. The tick is carried unchanged (tick-v1); transport metadata stays in the envelope so it never affects event identity.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "feed_version",
+    "sent_at_ns",
+    "tick"
+  ],
+  "properties": {
+    "feed_version": {
+      "const": 1
+    },
+    "sent_at_ns": {
+      "description": "Sender CLOCK_REALTIME in nanoseconds just before sendto(). One-way latency against it is only as accurate as the chrony/PTP synchronization between sender and receiver.",
+      "type": "integer",
+      "exclusiveMinimum": 0
+    },
+    "traceparent": {
+      "description": "W3C trace context, present only when tracing is enabled.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+    },
+    "tracestate": {
+      "type": "string"
+    },
+    "tick": {
+      "$ref": "tick-v1.schema.json"
+    }
+  }
+}

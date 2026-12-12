@@ -10,7 +10,7 @@ obj/
 # Terraform
 .terraform/
 .terraform.lock.hcl
-!infra/terraform/envs/aws-managed/.terraform.lock.hcl
+!infra/terraform/archive/aws-managed-msk/.terraform.lock.hcl
 *.tfstate
 *.tfstate.*
 
@@ -38,3 +38,7 @@ state-backup/
 # Python generated files
 __pycache__/
 *.pyc
+
+# Ansible: real inventories stay local
+infra/ansible/inventory.ini
+infra/ansible/group_vars/trading_hosts.yml
